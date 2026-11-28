@@ -49,7 +49,8 @@ export async function findLeads(q, { limit = 8 } = {}) {
   return rows;
 }
 
-export async function createOrder({ leadId, description, amount, notes = null, actor = null }) {
+// items = the priced catalog lines (services/catalog.js priceOrder), or null for a free-text order.
+export async function createOrder({ leadId, description, amount, notes = null, items = null, actor = null }) {
   const desc = String(description || '').trim();
   const amt = Number(amount);
   if (!desc) throw errors.validation('description required', { description: 'required' });
@@ -57,8 +58,8 @@ export async function createOrder({ leadId, description, amount, notes = null, a
   const [lead] = await query('SELECT id, name FROM crm_leads WHERE id = ? AND deleted_at IS NULL', [Number(leadId)]);
   if (!lead) throw errors.notFound();
   const r = await query(
-    'INSERT INTO crm_orders (lead_id, description, amount, notes, created_by) VALUES (?,?,?,?,?)',
-    [lead.id, desc.slice(0, 255), amt, notes || null, actor],
+    'INSERT INTO crm_orders (lead_id, description, amount, notes, items, created_by) VALUES (?,?,?,?,?,?)',
+    [lead.id, desc.slice(0, 255), amt, notes || null, items?.length ? JSON.stringify(items) : null, actor],
   );
   // An order makes the lead a customer — the pipeline moves by itself.
   await query("UPDATE crm_leads SET status = 'customer', updated_by = ? WHERE id = ? AND status <> 'customer'", [actor, lead.id]);

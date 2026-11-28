@@ -20,6 +20,7 @@ const cleanLanIp = (transport, ip) => {
 };
 import { createUser, getUser, setPin, bcryptHash, setUserEmailAdmin } from '../../services/users.js';
 import { createOrder, addPayment } from '../../services/crm.js';
+import { buildCatalog, priceOrder } from '../../services/catalog.js';
 import { contactCard } from '../../services/contactCard.js';
 import { ensureContact } from '../../services/contacts.js';
 import { bridgeCall, callMode } from '../../services/outboundCall.js';
@@ -1956,10 +1957,47 @@ adminRouter.patch('/crm/leads/:id', requireWrite, async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// The product catalog orders are built from: 8 items (1–4 channels × with/without
+// installation), priced from the same setting the service menu quotes.
+const orderCatalog = async () => buildCatalog(await getSetting('menu.info.price_table', ''));
+adminRouter.get('/crm/catalog', async (req, res, next) => {
+  try { res.json(await orderCatalog()); } catch (e) { next(e); }
+});
+
+// Open (or find) the sales card of an EXISTING system user, so an order can be
+// written for them: one live lead per user, created from the account's own details.
+adminRouter.post('/crm/leads/for-user', requireWrite, async (req, res, next) => {
+  try {
+    const userId = Number(req.body?.user_id);
+    const [u] = await query(
+      `SELECT u.id, u.full_name, u.email,
+              (SELECT GROUP_CONCAT(p.phone ORDER BY p.is_primary DESC, p.id SEPARATOR ', ')
+                 FROM user_phones p WHERE p.user_id = u.id AND p.deleted_at IS NULL) AS phones
+         FROM users u WHERE u.id = ?`, [userId]);
+    if (!u) throw errors.notFound();
+    const [lead] = await query('SELECT id FROM crm_leads WHERE user_id = ? AND deleted_at IS NULL ORDER BY id LIMIT 1', [u.id]);
+    if (lead) return res.json({ id: lead.id, created: false });
+    const r = await query(
+      "INSERT INTO crm_leads (name, phone, email, status, user_id, source, created_by) VALUES (?,?,?,'customer',?,'משתמש במערכת',?)",
+      [String(u.full_name).slice(0, 100), u.phones ? String(u.phones).slice(0, 255) : null, u.email || null, u.id, adminActor(req)],
+    );
+    audit(req, 'crm_lead_create', 'crm_lead', r.insertId, { after: { name: u.full_name, user_id: u.id } });
+    return res.status(201).json({ id: r.insertId, created: true });
+  } catch (e) { return next(e); }
+});
+
 adminRouter.post('/crm/leads/:id/orders', requireWrite, async (req, res, next) => {
   try {
+    // Catalog order: the client sends item keys + quantities only; the server prices.
+    let { description, amount } = req.body || {};
+    let items = null;
+    if (Array.isArray(req.body?.items)) {
+      const priced = priceOrder(await orderCatalog(), req.body.items);
+      if (!priced.items.length) throw errors.validation('בחרו לפחות פריט אחד', { items: 'required' });
+      ({ items, amount, description } = priced);
+    }
     // Same rows as the admin assistant writes (services/crm.js).
-    const r = await createOrder({ leadId: Number(req.params.id), description: req.body?.description, amount: req.body?.amount, notes: req.body?.notes, actor: adminActor(req) });
+    const r = await createOrder({ leadId: Number(req.params.id), description, amount, notes: req.body?.notes, items, actor: adminActor(req) });
     audit(req, 'crm_order_create', 'crm_order', r.id, { after: { lead_id: r.lead_id, description: r.description, amount: r.amount } });
     res.status(201).json({ id: r.id });
   } catch (e) { next(e); }

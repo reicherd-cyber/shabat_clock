@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { adminApi } from '../api.js';
-import { Card, Button, Input, Select, Modal, ErrorNote, useAsync, SectionHead, FilterSelect } from '../ui.jsx';
-import { Plus, Phone, Trash2 } from 'lucide-react';
+import { Card, Button, Input, Select, Modal, ErrorNote, useAsync, SectionHead, FilterSelect, SearchSelect } from '../ui.jsx';
+import { Plus, Minus, Phone, Trash2, UserRound } from 'lucide-react';
 import { IL_CITIES } from '../cities.js';
 
 // CRM — ניהול לידים ומכירות: מי לא רוצה, מי מתעניין, מי הזמין, מה קנה, כמה
@@ -61,8 +61,29 @@ export function Crm() {
   const [payForm, setPayForm] = useState(null); // { orderId, amount, method, paid_on, note }
   const [archiving, setArchiving] = useState(null); // lead pending archive confirm
   const [contacts, setContacts] = useState([]); // system users for name-autocomplete
+  const [catalog, setCatalog] = useState([]); // the 8 order items (1–4 channels × with/without installation)
+  const [pickUser, setPickUser] = useState(null); // "order for an existing customer": { userId }
   const { busy, error, run, setError } = useAsync();
   useEffect(() => { adminApi.get('/crm/contacts').then(setContacts).catch(() => {}); }, []);
+  useEffect(() => { adminApi.get('/crm/catalog').then(setCatalog).catch(() => {}); }, []);
+
+  // Order form helpers: quantities per catalog key; the total is display-only — the
+  // server prices the order from the keys.
+  const qtyOf = (key) => Number(orderForm?.qty?.[key] || 0);
+  const setQty = (key, n) => setOrderForm((f) => ({ ...f, qty: { ...f.qty, [key]: Math.max(0, Math.min(99, n)) } }));
+  const orderLines = catalog.filter((i) => qtyOf(i.key) > 0).map((i) => ({ key: i.key, qty: qtyOf(i.key) }));
+  const orderTotal = catalog.reduce((a, i) => a + i.price * qtyOf(i.key), 0);
+  const newOrderForm = () => ({ qty: {}, notes: '' });
+  const parseItems = (o) => { try { return o.items ? JSON.parse(o.items) : null; } catch { return null; } };
+
+  // Existing customer → find or open their sales card, then straight to a new order.
+  const startOrderForUser = () => run(async () => {
+    const r = await adminApi.post('/crm/leads/for-user', { user_id: Number(pickUser.userId) });
+    setPickUser(null);
+    setOpen(await adminApi.get(`/crm/leads/${r.id}`));
+    setOrderForm(newOrderForm());
+    await refresh();
+  });
 
   const refresh = async () => {
     const p = new URLSearchParams();
@@ -182,7 +203,10 @@ export function Crm() {
       <ErrorNote error={error} />
 
       {/* הוספה — תמיד צמוד מעל הרשימה */}
-      <div className="flex justify-end">
+      <div className="flex justify-end gap-2 flex-wrap">
+        <Button variant="ghost" onClick={() => { setError(null); setPickUser({ userId: '' }); }}>
+          <span className="inline-flex items-center gap-1"><UserRound size={16} />הזמנה ללקוח קיים</span>
+        </Button>
         <Button onClick={() => setLeadForm({ ...EMPTY_LEAD, follow_up: plusDaysYmd(14) })}>
           <span className="inline-flex items-center gap-1"><Plus size={16} />ליד חדש</span>
         </Button>
@@ -253,7 +277,7 @@ export function Crm() {
               <div className="flex items-center justify-between">
                 <b className="text-sm">הזמנות</b>
                 <Button variant="ghost" className="!px-2 !py-1 text-xs"
-                  onClick={() => setOrderForm({ description: '', amount: '', notes: '' })}>
+                  onClick={() => { setError(null); setOrderForm(newOrderForm()); }}>
                   <span className="inline-flex items-center gap-1"><Plus size={13} />הזמנה</span>
                 </Button>
               </div>
@@ -271,6 +295,15 @@ export function Crm() {
                         {Object.entries(ORDER_STATUS).map(([k, n]) => <option key={k} value={k}>{n}</option>)}
                       </Select>
                     </div>
+                    {parseItems(o) && (
+                      <ul className="text-[13px] text-muted space-y-0.5">
+                        {parseItems(o).map((it) => (
+                          <li key={it.key} className="flex justify-between gap-2">
+                            <span>{it.qty}× {it.label}</span><span dir="ltr">{ils(it.total)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                     {o.payments.map((p) => (
                       <div key={p.id} className="flex items-center gap-2 text-sm">
                         <span style={{ color: '#006e00' }} className="font-medium">{ils(p.amount)}</span>
@@ -410,22 +443,64 @@ export function Crm() {
       {/* טופס הזמנה */}
       <Modal open={!!orderForm} onClose={() => setOrderForm(null)} title="הזמנה חדשה">
         {orderForm && (
-          <div className="space-y-2">
-            <Input placeholder="מה הוזמן? (למשל: שעון שבת 2 ערוצים + התקנה)" value={orderForm.description}
-              onChange={(e) => setOrderForm({ ...orderForm, description: e.target.value })} />
-            <Input placeholder="סכום בש״ח" dir="ltr" inputMode="decimal" value={orderForm.amount}
-              onChange={(e) => setOrderForm({ ...orderForm, amount: e.target.value })} />
+          <div className="space-y-3">
+            {open && <p className="text-sm text-muted">עבור <b className="text-ink">{open.name}</b> · המחירים כוללים מע״מ</p>}
+            {/* 4 channel sizes × without / with installation; a quantity stepper per item */}
+            <div className="border border-line rounded-[10px] overflow-hidden">
+              <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-3 px-3 py-2 text-xs font-semibold bg-surface2 border-b border-line">
+                <span>פריט</span><span className="w-[104px] text-center">ללא התקנה</span><span className="w-[104px] text-center">עם התקנה</span>
+              </div>
+              {[1, 2, 3, 4].map((c) => {
+                const pair = [catalog.find((i) => i.channels === c && !i.install), catalog.find((i) => i.channels === c && i.install)];
+                return (
+                  <div key={c} className="grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-3 items-center px-3 py-2 border-b border-line last:border-b-0">
+                    <span className="text-sm font-medium">{CHANNELS[c]}</span>
+                    {pair.map((it, k) => (it ? (
+                      <div key={it.key} className="w-[104px] flex flex-col items-center gap-1">
+                        <span className="text-xs text-muted" dir="ltr">{ils(it.price)}</span>
+                        <div className="flex items-center gap-1.5">
+                          <button type="button" aria-label="הפחת" disabled={!qtyOf(it.key)} onClick={() => setQty(it.key, qtyOf(it.key) - 1)}
+                            className="w-7 h-7 grid place-items-center rounded-full border border-line cursor-pointer disabled:opacity-30 hover:bg-surface2"><Minus size={13} /></button>
+                          <b className={`w-5 text-center text-sm ${qtyOf(it.key) ? 'text-accent' : 'text-muted'}`}>{qtyOf(it.key)}</b>
+                          <button type="button" aria-label="הוסף" onClick={() => setQty(it.key, qtyOf(it.key) + 1)}
+                            className="w-7 h-7 grid place-items-center rounded-full border border-line cursor-pointer hover:bg-surface2"><Plus size={13} /></button>
+                        </div>
+                      </div>
+                    ) : <span key={k} className="w-[104px]" />))}
+                  </div>
+                );
+              })}
+            </div>
+            <div className="flex items-center justify-between text-sm">
+              <span className="text-muted">{orderLines.length ? `${orderLines.reduce((a, l) => a + l.qty, 0)} פריטים` : 'בחרו פריטים'}</span>
+              <b className="text-base">סה״כ כולל מע״מ: <span dir="ltr">{ils(orderTotal)}</span></b>
+            </div>
             <Input placeholder="הערות (אופציונלי)" value={orderForm.notes}
               onChange={(e) => setOrderForm({ ...orderForm, notes: e.target.value })} />
             <ErrorNote error={error} />
-            <Button className="w-full" disabled={busy || !orderForm.description.trim() || !(Number(orderForm.amount) >= 0)}
+            <Button className="w-full" disabled={busy || !orderLines.length}
               onClick={() => run(async () => {
-                await adminApi.post(`/crm/leads/${open.id}/orders`, {
-                  description: orderForm.description, amount: Number(orderForm.amount), notes: orderForm.notes,
-                });
+                await adminApi.post(`/crm/leads/${open.id}/orders`, { items: orderLines, notes: orderForm.notes });
                 setOrderForm(null);
                 await reopen();
-              })}>שמירה</Button>
+              })}>שמירת הזמנה</Button>
+          </div>
+        )}
+      </Modal>
+
+      {/* הזמנה ללקוח קיים — בוחרים משתמש מהמערכת, נפתח כרטיס המכירות שלו וטופס ההזמנה */}
+      <Modal open={!!pickUser} onClose={() => setPickUser(null)} title="הזמנה ללקוח קיים">
+        {pickUser && (
+          <div className="space-y-3">
+            <p className="text-sm text-muted">בחרו לקוח מרשימת המשתמשים במערכת. אם עוד אין לו כרטיס מכירות — ייפתח אחד אוטומטית.</p>
+            <SearchSelect className="w-full" value={pickUser.userId} onChange={(v) => setPickUser({ userId: v })}
+              allLabel="בחרו לקוח…" placeholder="חיפוש לפי שם או טלפון…"
+              options={contacts.map((c) => ({ value: String(c.id), label: c.full_name, hint: c.phones.split(',')[0] || '', search: c.phones }))} />
+            <ErrorNote error={error} />
+            <div className="flex gap-2">
+              <Button disabled={busy || !pickUser.userId} onClick={startOrderForUser}>המשך להזמנה</Button>
+              <Button variant="ghost" onClick={() => setPickUser(null)}>ביטול</Button>
+            </div>
           </div>
         )}
       </Modal>
