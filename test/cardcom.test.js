@@ -1,0 +1,85 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+// cardcom.js imports the DB pool; these tests touch only its pure helpers.
+process.env.DATABASE_URL ||= 'mysql://u:p@localhost:3306/x';
+const { credsFor, productsFor, documentFor, lpStatus, paidFields, DOC_TYPE } = await import('../src/services/cardcom.js');
+
+const ITEMS = JSON.stringify([
+  { key: 'c2-install', label: 'שעון שבת חכם — 2 ערוצים כולל התקנה', qty: 1, unit: 2000, total: 2000 },
+  { key: 'c4', label: 'שעון שבת חכם — 4 ערוצים (ללא התקנה)', qty: 2, unit: 1800, total: 3600 },
+]);
+const ORDER = { id: 7, description: '2 ערוצים + התקנה, 2× 4 ערוצים', amount: '5600.00', items: ITEMS };
+
+test('credsFor: test and live read different variables; missing → null', () => {
+  const env = { CARDCOM_TERMINAL: '111', CARDCOM_API_NAME: 'live', CARDCOM_API_PASSWORD: 'lp', CARDCOM_TERMINAL_TEST: '222', CARDCOM_API_NAME_TEST: 'tst', CARDCOM_API_PASSWORD_TEST: 'tp' };
+  assert.deepEqual(credsFor('test', env), { mode: 'test', terminal: 222, apiName: 'tst', apiPassword: 'tp' });
+  assert.deepEqual(credsFor('live', env), { mode: 'live', terminal: 111, apiName: 'live', apiPassword: 'lp' });
+  assert.equal(credsFor('test', { CARDCOM_TERMINAL: '111', CARDCOM_API_NAME: 'live' }), null);
+  assert.equal(credsFor('live', { CARDCOM_TERMINAL: 'abc', CARDCOM_API_NAME: 'x' }), null);
+});
+
+test('productsFor: full payment → the catalog lines, summing to the amount', () => {
+  const p = productsFor(ORDER, 5600);
+  assert.deepEqual(p.map((l) => [l.UnitCost, l.Quantity]), [[2000, 1], [1800, 2]]);
+  assert.equal(p.reduce((a, l) => a + l.UnitCost * l.Quantity, 0), 5600);
+});
+
+test('productsFor: partial payment → one on-account line for exactly that amount', () => {
+  const p = productsFor(ORDER, 1000);
+  assert.equal(p.length, 1);
+  assert.equal(p[0].UnitCost, 1000);
+  assert.equal(p[0].Quantity, 1);
+  assert.match(p[0].Description, /על חשבון הזמנה 7/);
+});
+
+test('productsFor: free-text order (no items) and items that do not sum → single line', () => {
+  assert.deepEqual(productsFor({ id: 3, description: 'התקנה מיוחדת', amount: 500, items: null }, 500),
+    [{ Description: 'התקנה מיוחדת', UnitCost: 500, Quantity: 1 }]);
+  const edited = { ...ORDER, amount: 5000 }; // amount edited by hand, lines no longer sum
+  assert.equal(productsFor(edited, 5000).length, 1);
+  assert.equal(productsFor({ ...ORDER, items: '{bad json' }, 5600).length, 1);
+});
+
+test('documentFor: invoice header from the customer card', () => {
+  const d = documentFor({ name: 'דוד', email: 'a@b.co', phone: '0501234567, 031234567', city: 'בני ברק', tax_id: '51-234567-8' }, [{ Description: 'x', UnitCost: 1, Quantity: 1 }]);
+  assert.equal(d.DocumentTypeToCreate, DOC_TYPE);
+  assert.equal(d.Name, 'דוד');
+  assert.equal(d.Email, 'a@b.co');
+  assert.equal(d.IsSendByEmail, true);
+  assert.equal(d.TaxId, '512345678');
+  assert.equal(d.Mobile, '0501234567');
+  const bare = documentFor({ name: 'בלי מייל' }, []);
+  assert.equal(bare.IsSendByEmail, false);
+  assert.equal('Email' in bare, false);
+  assert.equal('TaxId' in bare, false);
+});
+
+test('lpStatus: paid only when page AND card transaction succeeded for the right amount', () => {
+  const ok = { ResponseCode: 0, TranzactionInfo: { ResponseCode: 0, TranzactionId: 99, Amount: 2000 } };
+  assert.equal(lpStatus(ok, 2000), 'paid');
+  assert.equal(lpStatus(ok, '2000.00'), 'paid');
+  assert.equal(lpStatus(ok, 1999), 'failed'); // amount mismatch is never "paid"
+  assert.equal(lpStatus({ ResponseCode: 0, TranzactionInfo: { ResponseCode: 33, TranzactionId: 99, Amount: 2000 } }, 2000), 'failed');
+  assert.equal(lpStatus({ ResponseCode: 0 }, 2000), 'failed'); // no transaction at all
+  assert.equal(lpStatus({ ResponseCode: 0, TranzactionInfo: { ResponseCode: 0, TranzactionId: 0, Amount: 2000 } }, 2000), 'failed');
+});
+
+test('lpStatus: not-finished codes are pending, everything else failed', () => {
+  for (const c of [5117, 5118, 5119]) assert.equal(lpStatus({ ResponseCode: c }, 10), 'pending');
+  assert.equal(lpStatus({ ResponseCode: 603 }, 10), 'failed');
+  assert.equal(lpStatus(null, 10), 'failed');
+});
+
+test('paidFields: keeps the transaction and invoice details', () => {
+  const f = paidFields({
+    TranzactionInfo: { TranzactionId: 123, ApprovalNumber: '0456', Last4CardDigits: 42, NumberOfPayments: 3 },
+    DocumentInfo: { DocumentType: 'TaxInvoiceAndReceipt', DocumentNumber: 17, DocumentUrl: 'https://x/doc' },
+  });
+  assert.deepEqual(f, { tranzaction_id: 123, approval_number: '0456', last4: '0042', num_payments: 3, doc_type: 'TaxInvoiceAndReceipt', doc_number: 17, doc_url: 'https://x/doc' });
+  const g = paidFields({ TranzactionInfo: { TranzactionId: 5, Last4CardDigitsString: '1234', DocumentNumber: 8, DocumentUrl: 'u' } });
+  assert.equal(g.last4, '1234');
+  assert.equal(g.num_payments, 1);
+  assert.equal(g.doc_number, 8);
+  assert.equal(paidFields({ TranzactionInfo: { TranzactionId: 5 } }).last4, null);
+});

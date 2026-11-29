@@ -693,6 +693,11 @@ export function startScheduler() {
         await sweepCallRecordings();
       } catch (e) { console.error('call recording sweep:', e); }
       try {
+        // Card payments whose webhook never arrived: re-verify recent pending pages.
+        const { sweepPending } = await import('../services/cardcom.js');
+        await sweepPending();
+      } catch (e) { console.error('cardcom sweep:', e); }
+      try {
         if (Date.now() - lastCatchUpAt >= CATCH_UP_EVERY_MIN * 60000) {
           lastCatchUpAt = Date.now();
           await catchUpAll('periodic');

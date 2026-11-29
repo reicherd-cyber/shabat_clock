@@ -21,6 +21,7 @@ const cleanLanIp = (transport, ip) => {
 import { createUser, getUser, setPin, bcryptHash, setUserEmailAdmin } from '../../services/users.js';
 import { createOrder, addPayment } from '../../services/crm.js';
 import { buildCatalog, priceOrder } from '../../services/catalog.js';
+import { cardcomStatus, ensurePayToken, createManualDocument } from '../../services/cardcom.js';
 import { contactCard } from '../../services/contactCard.js';
 import { ensureContact } from '../../services/contacts.js';
 import { bridgeCall, callMode } from '../../services/outboundCall.js';
@@ -1915,7 +1916,7 @@ adminRouter.get('/crm/leads/:id', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-const CRM_LEAD_FIELDS = ['name', 'phone', 'email', 'city', 'source', 'devices', 'status', 'user_id', 'notes', 'follow_up'];
+const CRM_LEAD_FIELDS = ['name', 'phone', 'email', 'city', 'source', 'devices', 'status', 'user_id', 'notes', 'follow_up', 'tax_id'];
 const crmLeadBody = (b) => {
   const out = {};
   for (const f of CRM_LEAD_FIELDS) {
@@ -1962,6 +1963,22 @@ adminRouter.patch('/crm/leads/:id', requireWrite, async (req, res, next) => {
 const orderCatalog = async () => buildCatalog(await getSetting('menu.info.price_table', ''));
 adminRouter.get('/crm/catalog', async (req, res, next) => {
   try { res.json(await orderCatalog()); } catch (e) { next(e); }
+});
+
+// Is Cardcom usable, and in which mode ('test' | 'live') — drives the pay-link and
+// invoice controls on the order card.
+adminRouter.get('/crm/cardcom', async (req, res, next) => {
+  try { res.json(await cardcomStatus()); } catch (e) { next(e); }
+});
+
+// The customer's own pay link for an order (stable; the card page itself is opened
+// on Cardcom when the customer presses "pay").
+adminRouter.post('/crm/orders/:id/pay-link', requireWrite, async (req, res, next) => {
+  try {
+    const token = await ensurePayToken(Number(req.params.id));
+    audit(req, 'crm_order_pay_link', 'crm_order', Number(req.params.id));
+    res.json({ url: `${req.protocol}://${req.get('host')}/pay/${token}` });
+  } catch (e) { next(e); }
 });
 
 // Open (or find) the sales card of an EXISTING system user, so an order can be
@@ -2033,10 +2050,21 @@ adminRouter.patch('/crm/orders/:id', requireWrite, async (req, res, next) => {
 
 adminRouter.post('/crm/orders/:id/payments', requireWrite, async (req, res, next) => {
   try {
+    const method = String(req.body?.method || 'cash');
+    const paidOn = String(req.body?.paid_on || '').slice(0, 10);
+    const amount = Number(req.body?.amount);
+    // Invoice first: if Cardcom refuses the document, nothing is recorded.
+    let doc = null;
+    if (req.body?.issue_document) {
+      if (!Number.isFinite(amount) || amount <= 0) throw errors.validation('amount must be > 0', { amount: '>0' });
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(paidOn)) throw errors.validation('paid_on must be YYYY-MM-DD', { paid_on: 'date' });
+      doc = await createManualDocument({ orderId: Number(req.params.id), amount, method, paidOn, reference: req.body?.reference });
+    }
+    const note = [req.body?.note, req.body?.reference ? `אסמכתא ${String(req.body.reference).slice(0, 30)}` : null, doc?.mode === 'test' ? 'בדיקה' : null].filter(Boolean).join(' · ') || null;
     // Same rows as the admin assistant writes (services/crm.js).
-    const r = await addPayment({ orderId: Number(req.params.id), amount: req.body?.amount, method: String(req.body?.method || 'cash'), paidOn: String(req.body?.paid_on || '').slice(0, 10), note: req.body?.note, actor: adminActor(req) });
-    audit(req, 'crm_payment_create', 'crm_payment', r.id, { after: { order_id: r.order_id, amount: r.amount, method: r.method, paid_on: r.paid_on } });
-    res.status(201).json({ id: r.id });
+    const r = await addPayment({ orderId: Number(req.params.id), amount, method, paidOn, note, doc, actor: adminActor(req) });
+    audit(req, 'crm_payment_create', 'crm_payment', r.id, { after: { order_id: r.order_id, amount: r.amount, method: r.method, paid_on: r.paid_on, doc_number: doc?.doc_number || null } });
+    res.status(201).json({ id: r.id, doc_url: doc?.doc_url || null, doc_number: doc?.doc_number || null });
   } catch (e) { next(e); }
 });
 

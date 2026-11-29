@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { adminApi } from '../api.js';
 import { Card, Button, Input, Select, Modal, ErrorNote, useAsync, SectionHead, FilterSelect, SearchSelect } from '../ui.jsx';
-import { Plus, Minus, Phone, Trash2, UserRound } from 'lucide-react';
+import { Plus, Minus, Phone, Trash2, UserRound, Link2, FileText, Copy, Check } from 'lucide-react';
 import { IL_CITIES } from '../cities.js';
 
 // CRM — ניהול לידים ומכירות: מי לא רוצה, מי מתעניין, מי הזמין, מה קנה, כמה
@@ -23,7 +23,7 @@ const fmtD = (d) => (d ? new Date(d).toLocaleDateString('he-IL', { day: 'numeric
 const todayYmd = () => new Date().toISOString().slice(0, 10);
 const plusDaysYmd = (n) => new Date(Date.now() + n * 86400e3).toISOString().slice(0, 10);
 
-const EMPTY_LEAD = { name: '', phones: [''], city: '', email: '', source: '', devices: [], status: 'new', notes: '', follow_up: '', user_id: null, user_name: '' };
+const EMPTY_LEAD = { name: '', phones: [''], city: '', email: '', tax_id: '', source: '', devices: [], status: 'new', notes: '', follow_up: '', user_id: null, user_name: '' };
 const CHANNELS = { 1: 'ערוץ אחד', 2: '2 ערוצים', 3: '3 ערוצים', 4: '4 ערוצים' };
 const splitDevices = (s) => String(s || '').split(',').map((x) => x.trim()).filter(Boolean);
 // Form rows are {c: channels, n: count}; storage stays a flat CSV ("4,4" = 2× ארבעה ערוצים).
@@ -66,6 +66,18 @@ export function Crm() {
   const { busy, error, run, setError } = useAsync();
   useEffect(() => { adminApi.get('/crm/contacts').then(setContacts).catch(() => {}); }, []);
   useEffect(() => { adminApi.get('/crm/catalog').then(setCatalog).catch(() => {}); }, []);
+  const [cardcom, setCardcom] = useState({ configured: false, mode: 'test' }); // is Cardcom usable + test/live
+  const [payLink, setPayLink] = useState(null); // { url, copied } — the customer's pay link for an order
+  useEffect(() => { adminApi.get('/crm/cardcom').then(setCardcom).catch(() => {}); }, []);
+  const showPayLink = (orderId) => run(async () => {
+    const r = await adminApi.post(`/crm/orders/${orderId}/pay-link`, {});
+    setPayLink({ url: r.url, copied: false });
+  });
+  const copyPayLink = async () => {
+    try { await navigator.clipboard.writeText(payLink.url); setPayLink({ ...payLink, copied: true }); } catch { /* the field is selectable */ }
+  };
+  // An invoice can be issued here for cash and bank transfer (a card pays through the pay link).
+  const canInvoice = (m) => cardcom.configured && (m === 'cash' || m === 'transfer');
 
   // Order form helpers: quantities per catalog key; the total is display-only — the
   // server prices the order from the keys.
@@ -308,6 +320,11 @@ export function Crm() {
                       <div key={p.id} className="flex items-center gap-2 text-sm">
                         <span style={{ color: '#006e00' }} className="font-medium">{ils(p.amount)}</span>
                         <span className="text-muted">{METHODS[p.method] || p.method} · {fmtD(p.paid_on)}{p.note ? ` · ${p.note}` : ''}</span>
+                        {p.doc_url && (
+                          <a href={p.doc_url} target="_blank" rel="noreferrer" className="text-accent-dk hover:underline inline-flex items-center gap-1 text-xs">
+                            <FileText size={12} />חשבונית {p.doc_number}
+                          </a>
+                        )}
                         <button disabled={busy} title="מחק תשלום" className="text-muted hover:text-off cursor-pointer ms-auto"
                           onClick={() => run(async () => { await adminApi.del(`/crm/payments/${p.id}`); await reopen(); })}>
                           <Trash2 size={13} />
@@ -318,9 +335,14 @@ export function Crm() {
                       {left > 0 && o.status !== 'cancelled'
                         ? <b style={{ color: '#e11d48' }}>נותר לתשלום: {ils(left)}</b>
                         : o.status !== 'cancelled' && <b style={{ color: '#006e00' }}>שולם במלואו ✓</b>}
+                      {o.status !== 'cancelled' && left > 0 && cardcom.configured && (
+                        <Button variant="ghost" className="!px-2 !py-0.5 text-xs ms-auto" disabled={busy} onClick={() => showPayLink(o.id)}>
+                          <span className="inline-flex items-center gap-1"><Link2 size={12} />קישור לתשלום בכרטיס</span>
+                        </Button>
+                      )}
                       {o.status !== 'cancelled' && (
-                        <Button variant="ghost" className="!px-2 !py-0.5 text-xs ms-auto"
-                          onClick={() => setPayForm({ orderId: o.id, amount: left > 0 ? String(left) : '', method: 'cash', paid_on: todayYmd(), note: '' })}>
+                        <Button variant="ghost" className={`!px-2 !py-0.5 text-xs ${left > 0 && cardcom.configured ? '' : 'ms-auto'}`}
+                          onClick={() => { setError(null); setPayForm({ orderId: o.id, amount: left > 0 ? String(left) : '', method: '', paid_on: todayYmd(), note: '', reference: '', invoice: cardcom.configured }); }}>
                           <span className="inline-flex items-center gap-1"><Plus size={12} />תשלום</span>
                         </Button>
                       )}
@@ -337,7 +359,7 @@ export function Crm() {
             <div className="flex gap-2">
               <Button variant="ghost" onClick={() => setLeadForm({
                 id: open.id, name: open.name, phones: splitPhones(open.phone), city: open.city || '', email: open.email || '',
-                source: open.source || '', devices: groupDevices(open.devices),
+                tax_id: open.tax_id || '', source: open.source || '', devices: groupDevices(open.devices),
                 status: open.status, notes: open.notes || '',
                 follow_up: open.follow_up ? String(open.follow_up).slice(0, 10) : '',
                 user_id: open.user_id || null, user_name: open.user_name || '',
@@ -401,6 +423,8 @@ export function Crm() {
               <datalist id="crm-sources">{(data?.sources || []).map((s) => <option key={s} value={s} />)}</datalist>
             </div>
             <Input placeholder="אימייל" dir="ltr" value={leadForm.email} onChange={(e) => setLeadForm({ ...leadForm, email: e.target.value })} />
+            <Input placeholder="ח.פ / עוסק מורשה (ללקוח עסקי — יודפס בחשבונית)" dir="ltr" inputMode="numeric" value={leadForm.tax_id || ''}
+              onChange={(e) => setLeadForm({ ...leadForm, tax_id: e.target.value.replace(/[^\d-]/g, '').slice(0, 12) })} />
             <div className="flex gap-1.5 flex-wrap items-center">
               <span className="text-xs text-muted">סטטוס:</span>
               {Object.entries(STATUS).map(([k, s]) => (
@@ -505,6 +529,21 @@ export function Crm() {
         )}
       </Modal>
 
+      {/* קישור התשלום של הלקוח */}
+      <Modal open={!!payLink} onClose={() => setPayLink(null)} title="קישור לתשלום בכרטיס">
+        {payLink && (
+          <div className="space-y-3">
+            <p className="text-sm text-muted">שלחו את הקישור ללקוח. הוא רואה את ההזמנה ואת היתרה, ומשלם בדף מאובטח של קארדקום; החשבונית מופקת אוטומטית והתשלום נרשם כאן.</p>
+            {cardcom.mode === 'test' && <p className="text-xs rounded-[10px] bg-[#FEF4D6] text-[#92400E] px-3 py-2">סביבת בדיקות — לא יבוצע חיוב אמיתי.</p>}
+            <div className="flex gap-2">
+              <Input readOnly dir="ltr" className="text-xs" value={payLink.url} onFocus={(e) => e.target.select()} />
+              <Button onClick={copyPayLink}><span className="inline-flex items-center gap-1">{payLink.copied ? <Check size={15} /> : <Copy size={15} />}{payLink.copied ? 'הועתק' : 'העתק'}</span></Button>
+            </div>
+            <a href={payLink.url} target="_blank" rel="noreferrer" className="text-accent-dk text-sm hover:underline">פתיחת דף התשלום ←</a>
+          </div>
+        )}
+      </Modal>
+
       {/* טופס תשלום */}
       <Modal open={!!payForm} onClose={() => setPayForm(null)} title="רישום תשלום">
         {payForm && (
@@ -512,22 +551,41 @@ export function Crm() {
             <Input placeholder="סכום בש״ח" dir="ltr" inputMode="decimal" value={payForm.amount}
               onChange={(e) => setPayForm({ ...payForm, amount: e.target.value })} />
             <Select className="w-full" value={payForm.method} onChange={(e) => setPayForm({ ...payForm, method: e.target.value })}>
+              <option value="" disabled>אמצעי תשלום…</option>
               {Object.entries(METHODS).map(([k, n]) => <option key={k} value={k}>{n}</option>)}
             </Select>
+            {payForm.method === 'transfer' && (
+              <Input placeholder="אסמכתא של ההעברה (אופציונלי)" dir="ltr" value={payForm.reference}
+                onChange={(e) => setPayForm({ ...payForm, reference: e.target.value })} />
+            )}
             <div className="flex items-center gap-2">
               <span className="text-sm text-muted shrink-0">מתי שולם:</span>
               <Input type="date" value={payForm.paid_on} onChange={(e) => setPayForm({ ...payForm, paid_on: e.target.value })} />
             </div>
             <Input placeholder="הערה (אופציונלי)" value={payForm.note} onChange={(e) => setPayForm({ ...payForm, note: e.target.value })} />
+            {canInvoice(payForm.method) && (
+              <label className="flex items-start gap-2 text-sm cursor-pointer border border-line rounded-[10px] px-3 py-2">
+                <input type="checkbox" className="mt-1" checked={payForm.invoice} onChange={(e) => setPayForm({ ...payForm, invoice: e.target.checked })} />
+                <span>
+                  הפק חשבונית מס-קבלה בקארדקום{open?.email ? <> ושלח ל-<span dir="ltr">{open.email}</span></> : ''}
+                  <span className="block text-xs text-muted">{cardcom.mode === 'test' ? 'סביבת בדיקות — מסמך בדיקה, לא חשבונית אמיתית.' : 'מסמך חשבונאי אמיתי — ביטול רק בחשבונית זיכוי.'}</span>
+                </span>
+              </label>
+            )}
+            {payForm.method === 'credit' && cardcom.configured && (
+              <p className="text-xs text-muted">לחיוב בכרטיס עם חשבונית אוטומטית השתמשו ב״קישור לתשלום בכרטיס״. כאן נרשם תשלום שכבר התקבל, ללא חשבונית.</p>
+            )}
             <ErrorNote error={error} />
-            <Button className="w-full" disabled={busy || !(Number(payForm.amount) > 0)}
+            <Button className="w-full" disabled={busy || !(Number(payForm.amount) > 0) || !payForm.method}
               onClick={() => run(async () => {
                 await adminApi.post(`/crm/orders/${payForm.orderId}/payments`, {
                   amount: Number(payForm.amount), method: payForm.method, paid_on: payForm.paid_on, note: payForm.note,
+                  reference: payForm.method === 'transfer' ? payForm.reference : undefined,
+                  issue_document: canInvoice(payForm.method) && payForm.invoice,
                 });
                 setPayForm(null);
                 await reopen();
-              })}>שמירה</Button>
+              })}>{canInvoice(payForm.method) && payForm.invoice ? 'שמירה והפקת חשבונית' : 'שמירה'}</Button>
           </div>
         )}
       </Modal>

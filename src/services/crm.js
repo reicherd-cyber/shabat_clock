@@ -66,7 +66,8 @@ export async function createOrder({ leadId, description, amount, notes = null, i
   return { id: r.insertId, lead_id: lead.id, lead_name: lead.name, description: desc, amount: amt };
 }
 
-export async function addPayment({ orderId, amount, method = 'cash', paidOn, note = null, actor = null }) {
+// `doc` = the invoice Cardcom issued for this payment ({doc_type, doc_number, doc_url}) or null.
+export async function addPayment({ orderId, amount, method = 'cash', paidOn, note = null, doc = null, actor = null }) {
   const amt = Number(amount);
   if (!Number.isFinite(amt) || amt <= 0) throw errors.validation('amount must be > 0', { amount: '>0' });
   if (!PAYMENT_METHODS.includes(method)) throw errors.validation('unknown method');
@@ -76,8 +77,8 @@ export async function addPayment({ orderId, amount, method = 'cash', paidOn, not
       WHERE o.id = ? AND o.deleted_at IS NULL`, [Number(orderId)]);
   if (!order) throw errors.notFound();
   const r = await query(
-    'INSERT INTO crm_payments (order_id, amount, method, paid_on, note, created_by) VALUES (?,?,?,?,?,?)',
-    [order.id, amt, method, paidOn, note || null, actor],
+    'INSERT INTO crm_payments (order_id, amount, method, paid_on, note, doc_type, doc_number, doc_url, created_by) VALUES (?,?,?,?,?,?,?,?,?)',
+    [order.id, amt, method, paidOn, note || null, doc?.doc_type || null, doc?.doc_number || null, doc?.doc_url || null, actor],
   );
   return { id: r.insertId, order_id: order.id, lead_name: order.lead_name, description: order.description, amount: amt, method, paid_on: paidOn };
 }
