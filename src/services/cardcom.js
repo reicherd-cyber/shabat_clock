@@ -5,13 +5,15 @@
 // redirect. Neither is trusted — the only source of truth is LowProfile/GetLpResult,
 // which settle() calls before any payment is recorded.
 //
-// Mode: setting `cardcom.mode` = 'test' (default) uses the sandbox terminal
-// (CARDCOM_*_TEST), 'live' the real one (CARDCOM_*). Going live is a deliberate
-// settings change, never a default.
+// Mode is fixed PER SERVER, by that server's own .env: CARDCOM_MODE=live uses the
+// real terminal (CARDCOM_*); anything else — including unset — is 'test' and uses
+// the sandbox terminal (CARDCOM_*_TEST). It is deliberately NOT a database setting:
+// dev and production share one database, so a setting could never tell them apart
+// (and a click on dev would switch production). Production's .env says live; dev's
+// says nothing, so dev can only ever be test.
 import crypto from 'node:crypto';
 import { query } from '../db/pool.js';
 import { errors } from '../config/errors.js';
-import { getSetting } from './settings.js';
 import { localParts } from './time.js';
 
 const API = 'https://secure.cardcom.solutions/api/v11/';
@@ -106,8 +108,11 @@ async function post(path, body) {
   return j;
 }
 
+export function modeFor(env = process.env) {
+  return String(env.CARDCOM_MODE || '').trim().toLowerCase() === 'live' ? 'live' : 'test';
+}
 export async function cardcomMode() {
-  return (await getSetting('cardcom.mode', 'test')) === 'live' ? 'live' : 'test';
+  return modeFor();
 }
 async function creds() {
   const c = credsFor(await cardcomMode());

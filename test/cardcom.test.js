@@ -3,13 +3,24 @@ import assert from 'node:assert/strict';
 
 // cardcom.js imports the DB pool; these tests touch only its pure helpers.
 process.env.DATABASE_URL ||= 'mysql://u:p@localhost:3306/x';
-const { credsFor, productsFor, documentFor, lpStatus, paidFields, DOC_TYPE } = await import('../src/services/cardcom.js');
+const { modeFor, credsFor, productsFor, documentFor, lpStatus, paidFields, DOC_TYPE } = await import('../src/services/cardcom.js');
 
 const ITEMS = JSON.stringify([
   { key: 'c2-install', label: 'שעון שבת חכם — 2 ערוצים כולל התקנה', qty: 1, unit: 2000, total: 2000 },
   { key: 'c4', label: 'שעון שבת חכם — 4 ערוצים (ללא התקנה)', qty: 2, unit: 1800, total: 3600 },
 ]);
 const ORDER = { id: 7, description: '2 ערוצים + התקנה, 2× 4 ערוצים', amount: '5600.00', items: ITEMS };
+
+test('modeFor: live only when this server says so explicitly; everything else is test', () => {
+  assert.equal(modeFor({ CARDCOM_MODE: 'live' }), 'live');
+  assert.equal(modeFor({ CARDCOM_MODE: ' LIVE ' }), 'live');
+  assert.equal(modeFor({}), 'test');
+  assert.equal(modeFor({ CARDCOM_MODE: '' }), 'test');
+  assert.equal(modeFor({ CARDCOM_MODE: 'test' }), 'test');
+  assert.equal(modeFor({ CARDCOM_MODE: 'production' }), 'test');
+  // real terminal details present but no explicit mode → still test
+  assert.equal(modeFor({ CARDCOM_TERMINAL: '111', CARDCOM_API_NAME: 'x' }), 'test');
+});
 
 test('credsFor: test and live read different variables; missing → null', () => {
   const env = { CARDCOM_TERMINAL: '111', CARDCOM_API_NAME: 'live', CARDCOM_API_PASSWORD: 'lp', CARDCOM_TERMINAL_TEST: '222', CARDCOM_API_NAME_TEST: 'tst', CARDCOM_API_PASSWORD_TEST: 'tp' };
