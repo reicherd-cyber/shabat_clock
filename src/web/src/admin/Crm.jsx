@@ -321,8 +321,9 @@ export function Crm() {
                         <span style={{ color: '#006e00' }} className="font-medium">{ils(p.amount)}</span>
                         <span className="text-muted">{METHODS[p.method] || p.method} · {fmtD(p.paid_on)}{p.note ? ` · ${p.note}` : ''}</span>
                         {p.doc_url && (
-                          <a href={p.doc_url} target="_blank" rel="noreferrer" className="text-accent-dk hover:underline inline-flex items-center gap-1 text-xs">
-                            <FileText size={12} />חשבונית {p.doc_number}
+                          <a href={p.doc_url} target="_blank" rel="noreferrer" title="פתיחת החשבונית (PDF)"
+                            className="inline-flex items-center gap-1 text-xs font-semibold rounded-full bg-accent text-white px-2.5 py-1 hover:bg-accent-dk">
+                            <FileText size={12} />הצג חשבונית {p.doc_number}
                           </a>
                         )}
                         <button disabled={busy} title="מחק תשלום" className="text-muted hover:text-off cursor-pointer ms-auto"
