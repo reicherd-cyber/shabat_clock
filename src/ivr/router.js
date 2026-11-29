@@ -792,9 +792,10 @@ ivrRouter.get(['/ivr', '/ivr/:token'], async (req, res, next) => {
       // Unregistered (or suspended) caller-ID → sales menu (SALES_* states): info
       // about ordering, or a voice message for the admin inbox. There is deliberately
       // no code-entry path into an account: users must call from a registered number.
-      // Open/refresh a contact card for this number so the call is captured even if
-      // they leave no message — a second call then shows up on the same card.
-      await ensureContact(phone, { channel: 'phone', actor: { type: 'ivr' } });
+      // Refresh this number's contact card if it already has one. A call alone does
+      // NOT open a new card (the call is still in the call log, and the admin can open
+      // a card from there).
+      await ensureContact(phone, { channel: 'phone', actor: { type: 'ivr' }, create: false });
       session = createSession(callId, { callLogId, phone, userId: null, userName: null });
       await appendPath(callLogId, 'sales');
       return res.send(await salesMenu(session));

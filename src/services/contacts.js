@@ -24,7 +24,11 @@ const autoName = (channel, phone) => `${channel}-${phone}`;
 // the number is unusable. `channel` is how they reached us this time; `name`/`note`
 // seed a brand-new contact only (an existing one is never overwritten from here).
 // `actor` stamps who opened it ({ type:'ivr'|'whatsapp'|'system', id }).
-export async function ensureContact(rawPhone, { channel = 'phone', name = null, note = null, actor = null } = {}) {
+// `create: false` only refreshes an EXISTING contact (last_contact_at) and returns
+// null for a number that has none — the inbound call / WhatsApp paths use it, so an
+// unknown number no longer opens a sales card by itself (2026-11-29, owner decision:
+// the leads list filled with phone-05… rows). A card is opened only by a person.
+export async function ensureContact(rawPhone, { channel = 'phone', name = null, note = null, actor = null, create = true } = {}) {
   const phone = normalizePhone(rawPhone);
   if (!phone) return null;
   try {
@@ -42,6 +46,7 @@ export async function ensureContact(rawPhone, { channel = 'phone', name = null, 
         await conn.query('UPDATE crm_leads SET last_contact_at = CURRENT_TIMESTAMP WHERE id = ?', [rows[0].id]);
         return { id: rows[0].id, created: false };
       }
+      if (!create) return null;
       // New contact. Name defaults to "<channel>-<number>" until an admin renames it.
       const label = (name && String(name).trim()) || autoName(channel, phone);
       const [r] = await conn.query(
@@ -55,7 +60,7 @@ export async function ensureContact(rawPhone, { channel = 'phone', name = null, 
     // connection, so writing it inside the transaction would hold one connection
     // while waiting for another and can exhaust the pool under load. It swallows
     // its own errors, so a logging failure never affects the returned contact.
-    if (result.created) await logAction(actor, 'contact_auto_create', 'crm_lead', result.id, { phone, channel });
+    if (result?.created) await logAction(actor, 'contact_auto_create', 'crm_lead', result.id, { phone, channel });
     return result;
   } catch (e) {
     // Never let contact-opening break the call/message it rode in on.
