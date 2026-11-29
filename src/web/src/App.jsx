@@ -25,6 +25,7 @@ import VoiceCosts from './admin/VoiceCosts.jsx';
 import Finance from './admin/Finance.jsx';
 import { SupportInbox } from './admin/Support.jsx';
 import { Crm } from './admin/Crm.jsx';
+import { Orders } from './admin/Orders.jsx';
 import { ContactCard } from './admin/ContactCard.jsx';
 import { Tasks } from './admin/Tasks.jsx';
 import { WhatsappAdmin } from './admin/Whatsapp.jsx';
@@ -34,7 +35,7 @@ import { Logo, Wordmark, useInterval, Modal, Button } from './ui.jsx';
 import {
   LayoutGrid, CalendarClock, CalendarDays, History as HistoryIcon, Settings as SettingsIcon,
   Activity, Users as UsersIcon, Plug, PhoneCall, GitBranch, Wallet, Mic,
-  ShieldCheck, ScrollText, Database as DatabaseIcon, ChevronDown, AudioLines, Headset, Inbox, Handshake, ListChecks, MessageCircle, Mail, BookOpen,
+  ShieldCheck, ScrollText, Database as DatabaseIcon, ChevronDown, AudioLines, Headset, Inbox, Handshake, ShoppingCart, ListChecks, MessageCircle, Mail, BookOpen,
 } from 'lucide-react';
 
 // While impersonating, api.js blocks every mutation until this modal approves it
@@ -222,6 +223,7 @@ const ADMIN_NAV = [
     title: 'ניהול',
     items: [
       { to: '/admin/crm', label: 'מכירות ולידים', Icon: Handshake, superadmin: true },
+      { to: '/admin/orders', label: 'הזמנות', Icon: ShoppingCart, superadmin: true },
       { to: '/admin/tasks', label: 'משימות', Icon: ListChecks, badge: 'tasks' },
       { to: '/admin/users', label: 'משתמשים', Icon: UsersIcon },
       { to: '/admin/devices', label: 'מכשירים', Icon: Plug, children: [
@@ -468,6 +470,7 @@ export default function App() {
           <Route index element={<Monitoring />} />
           <Route path="support" element={<SupportInbox />} />
           <Route path="crm" element={<Crm />} />
+          <Route path="orders" element={<Orders />} />
           <Route path="contact" element={<ContactCard />} />
           <Route path="tasks" element={<Tasks />} />
           <Route path="users" element={<Users />} />

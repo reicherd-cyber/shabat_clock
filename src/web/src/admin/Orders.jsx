@@ -1,0 +1,129 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { ShoppingCart, FileText } from 'lucide-react';
+import { adminApi } from '../api.js';
+import { Card, Button, Input, ErrorNote, useAsync, SectionHead, FilterSelect, RangeFilter, rangeStamps, RANGE_LOG, Stat } from '../ui.jsx';
+
+// Admin הזמנות: every order in one list — who, what, how much, what was paid, what
+// is still owed, and the invoices issued — filtered by period, order status, payment
+// state and free text. A row opens the customer's sales card on that order.
+const ORDER_STATUS = { open: 'פתוחה', delivered: 'סופקה', cancelled: 'בוטלה' };
+const PAY_STATE = { unpaid: 'לא שולם', partial: 'שולם חלקית', paid: 'שולם במלואו' };
+const PAY_CLS = { unpaid: 'bg-off-bg text-off', partial: 'bg-[#FEF4D6] text-[#92400E]', paid: 'bg-[#E7F6EC] text-[#006e00]' };
+const EMPTY = { status: '', pay: '', q: '', range: 'all', fromDate: '', fromHour: '', toDate: '', toHour: '' };
+const ils = (n) => `₪${Number(n || 0).toLocaleString('he-IL')}`;
+const fmtD = (d) => (d ? new Date(d).toLocaleDateString('he-IL', { day: 'numeric', month: 'numeric', year: '2-digit' }) : '');
+
+export function Orders() {
+  const [f, setF] = useState(EMPTY);
+  const [data, setData] = useState(null);
+  const { busy, error, run } = useAsync();
+  const nav = useNavigate();
+  const set = (k) => (v) => setF((p) => ({ ...p, [k]: v }));
+  const stamps = useMemo(() => rangeStamps(f.range, f), [f.range, f.fromDate, f.fromHour, f.toDate, f.toHour]);
+
+  useEffect(() => {
+    const t = setTimeout(() => run(async () => {
+      const q = new URLSearchParams();
+      for (const k of ['status', 'pay', 'q']) if (f[k]) q.set(k, f[k]);
+      if (stamps.from) q.set('from', stamps.from);
+      if (stamps.to) q.set('to', stamps.to);
+      setData(await adminApi.get(`/crm/orders?${q}`));
+    }), f.q ? 400 : 0);
+    return () => clearTimeout(t);
+  }, [f]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const filtering = Object.keys(EMPTY).some((k) => f[k] !== EMPTY[k]);
+  const t = data?.totals;
+
+  return (
+    <div className="space-y-4">
+      <SectionHead title="הזמנות" />
+      <p className="text-sm text-muted -mt-2">כל ההזמנות במקום אחד. לחיצה על שורה פותחת את כרטיס המכירות של הלקוח, שם רושמים תשלום, שולחים קישור לתשלום ומפיקים חשבונית.</p>
+
+      <Card className="flex gap-2 items-center flex-wrap">
+        <FilterSelect className="py-2 text-sm w-36" value={f.status} onChange={(e) => set('status')(e.target.value)}>
+          <option value="">כל הסטטוסים</option>
+          {Object.entries(ORDER_STATUS).map(([k, n]) => <option key={k} value={k}>{n}</option>)}
+        </FilterSelect>
+        <FilterSelect className="py-2 text-sm w-40" value={f.pay} onChange={(e) => set('pay')(e.target.value)}>
+          <option value="">כל מצבי התשלום</option>
+          {Object.entries(PAY_STATE).map(([k, n]) => <option key={k} value={k}>{n}</option>)}
+        </FilterSelect>
+        <RangeFilter value={f.range} onChange={set('range')} keys={RANGE_LOG} hours custom={f} onCustom={(p) => setF((x) => ({ ...x, ...p }))} />
+        <Input className="w-56 py-2 text-sm" placeholder="חיפוש: לקוח, טלפון או פריט…" value={f.q} onChange={(e) => set('q')(e.target.value)} />
+        {filtering && <Button variant="ghost" onClick={() => setF(EMPTY)}>נקה סינון</Button>}
+      </Card>
+
+      <ErrorNote error={error} />
+
+      {t && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <Stat label="הזמנות" value={t.count} />
+          <Stat label="סה״כ הוזמן" value={ils(t.amount)} />
+          <Stat label="שולם" value={<span style={{ color: '#006e00' }}>{ils(t.paid)}</span>} />
+          <Stat label="יתרה לגבייה" value={<span style={{ color: t.due > 0 ? '#e11d48' : undefined }}>{ils(t.due)}</span>} ok={t.due > 0 ? false : undefined} />
+        </div>
+      )}
+
+      {data && <p className="text-muted text-sm">{data.rows.length} הזמנות{data.rows.length >= 500 ? '+' : ''}{filtering ? ' (מסונן)' : ''}</p>}
+
+      <Card flush className="table-scroll">
+        <table className="w-full text-sm">
+          <thead className="text-xs text-muted">
+            <tr className="border-b border-line">
+              <th className="text-start px-3 py-2 font-medium">מס׳</th>
+              <th className="text-start px-3 py-2 font-medium">תאריך</th>
+              <th className="text-start px-3 py-2 font-medium">לקוח</th>
+              <th className="text-start px-3 py-2 font-medium">מה הוזמן</th>
+              <th className="text-start px-3 py-2 font-medium">סכום</th>
+              <th className="text-start px-3 py-2 font-medium">שולם</th>
+              <th className="text-start px-3 py-2 font-medium">יתרה</th>
+              <th className="text-start px-3 py-2 font-medium">תשלום</th>
+              <th className="text-start px-3 py-2 font-medium">סטטוס</th>
+              <th className="text-start px-3 py-2 font-medium">חשבוניות</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(data?.rows || []).map((o) => (
+              <tr key={o.id} onClick={() => nav(`/admin/crm?open=${o.lead_id}`)}
+                className={`border-b border-line cursor-pointer hover:bg-surface2/50 ${o.status === 'cancelled' ? 'opacity-50' : ''}`}>
+                <td className="px-3 py-2 text-muted">{o.id}</td>
+                <td className="px-3 py-2 whitespace-nowrap text-muted">{fmtD(o.created_at)}</td>
+                <td className="px-3 py-2">
+                  <div className="font-medium">{o.lead_name}</div>
+                  {o.lead_phone && <div className="text-xs text-muted" dir="ltr">{String(o.lead_phone).split(',')[0]}</div>}
+                </td>
+                <td className="px-3 py-2 min-w-0"><span className="block truncate max-w-[20rem]">{o.description}</span></td>
+                <td className="px-3 py-2 whitespace-nowrap" dir="ltr">{ils(o.amount)}</td>
+                <td className="px-3 py-2 whitespace-nowrap" dir="ltr" style={{ color: Number(o.paid) > 0 ? '#006e00' : undefined }}>{ils(o.paid)}</td>
+                <td className="px-3 py-2 whitespace-nowrap font-medium" dir="ltr" style={{ color: o.due > 0 && o.status !== 'cancelled' ? '#e11d48' : undefined }}>{ils(o.due)}</td>
+                <td className="px-3 py-2 whitespace-nowrap">
+                  <span className={`text-xs font-medium rounded-full px-2 py-0.5 ${PAY_CLS[o.pay_state]}`}>{PAY_STATE[o.pay_state]}</span>
+                </td>
+                <td className="px-3 py-2 whitespace-nowrap">{ORDER_STATUS[o.status] || o.status}</td>
+                <td className="px-3 py-2">
+                  <div className="flex gap-1 flex-wrap">
+                    {o.invoices.map((d) => (
+                      <a key={d.number} href={d.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} title="פתיחת החשבונית (PDF)"
+                        className="inline-flex items-center gap-1 text-xs font-medium rounded-full border border-accent text-accent px-2 py-0.5 hover:bg-surface2">
+                        <FileText size={11} />{d.number}
+                      </a>
+                    ))}
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {data && data.rows.length === 0 && (
+          <div className="p-8 text-center text-muted flex flex-col items-center gap-2">
+            <ShoppingCart size={22} />
+            {filtering ? 'אין הזמנות בסינון הנוכחי' : 'אין הזמנות עדיין — פותחים הזמנה מ״מכירות ולידים״'}
+          </div>
+        )}
+      </Card>
+      {busy && !data && <p className="text-muted text-sm">טוען…</p>}
+    </div>
+  );
+}

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { adminApi } from '../api.js';
 import { Card, Button, Input, Select, Modal, ErrorNote, useAsync, SectionHead, FilterSelect, SearchSelect } from '../ui.jsx';
 import { Plus, Minus, Phone, Trash2, UserRound, Link2, FileText, Copy, Check, Send, Mail, MessageCircle } from 'lucide-react';
@@ -116,6 +116,12 @@ export function Crm() {
   }, [fStatus, fSource, search, archived]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const openLead = (id) => run(async () => setOpen(await adminApi.get(`/crm/leads/${id}`)));
+  // ?open=<lead id> (from the orders list) opens that sales card straight away.
+  const [sp, setSp] = useSearchParams();
+  useEffect(() => {
+    const id = Number(sp.get('open'));
+    if (Number.isInteger(id) && id > 0) { openLead(id); setSp({}, { replace: true }); }
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const reopen = async () => { setOpen(await adminApi.get(`/crm/leads/${open.id}`)); await refresh(); };
 
   const saveLead = () => run(async () => {

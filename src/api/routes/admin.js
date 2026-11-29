@@ -1958,6 +1958,51 @@ adminRouter.patch('/crm/leads/:id', requireWrite, async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// Every order in one list (admin הזמנות): with what was paid, what is still due and
+// the invoices issued. Filters: order status, payment state, created-at range, text.
+adminRouter.get('/crm/orders', async (req, res, next) => {
+  try {
+    const where = ['o.deleted_at IS NULL', 'l.deleted_at IS NULL'];
+    const params = [];
+    if (['open', 'delivered', 'cancelled'].includes(req.query.status)) { where.push('o.status = ?'); params.push(req.query.status); }
+    const asDate = (v) => { const d = new Date(String(v || '')); return Number.isNaN(d.getTime()) ? null : d; };
+    const from = asDate(req.query.from); const to = asDate(req.query.to);
+    if (from) { where.push('o.created_at >= ?'); params.push(from); }
+    if (to) { where.push('o.created_at <= ?'); params.push(to); }
+    const q = String(req.query.q || '').trim();
+    if (q) {
+      const like = `%${q.replace(/[\\%_]/g, (ch) => '\\' + ch)}%`;
+      where.push('(l.name LIKE ? OR l.phone LIKE ? OR o.description LIKE ?)');
+      params.push(like, like, like);
+    }
+    const rows = await query(
+      `SELECT o.id, o.lead_id, o.description, o.amount, o.status, o.created_at, l.name AS lead_name, l.phone AS lead_phone,
+              COALESCE((SELECT SUM(p.amount) FROM crm_payments p WHERE p.order_id = o.id AND p.deleted_at IS NULL), 0) AS paid
+         FROM crm_orders o JOIN crm_leads l ON l.id = o.lead_id
+        WHERE ${where.join(' AND ')} ORDER BY o.id DESC LIMIT 500`, params);
+    const docs = rows.length
+      ? await query(
+        `SELECT order_id, doc_number, doc_url FROM crm_payments
+          WHERE deleted_at IS NULL AND doc_url IS NOT NULL AND order_id IN (${rows.map(() => '?').join(',')}) ORDER BY id`,
+        rows.map((r) => r.id))
+      : [];
+    let out = rows.map((r) => {
+      const amount = Number(r.amount); const paid = Number(r.paid);
+      const due = Math.max(0, Math.round((amount - paid) * 100) / 100);
+      return {
+        ...r, amount, paid, due,
+        pay_state: paid <= 0 ? 'unpaid' : due > 0 ? 'partial' : 'paid',
+        invoices: docs.filter((d) => d.order_id === r.id).map((d) => ({ number: d.doc_number, url: d.doc_url })),
+      };
+    });
+    if (['unpaid', 'partial', 'paid'].includes(req.query.pay)) out = out.filter((r) => r.pay_state === req.query.pay);
+    // Money totals leave cancelled orders out — they are neither owed nor expected.
+    const live = out.filter((r) => r.status !== 'cancelled');
+    const sum = (k) => Math.round(live.reduce((a, r) => a + r[k], 0) * 100) / 100;
+    res.json({ rows: out, totals: { count: out.length, amount: sum('amount'), paid: sum('paid'), due: sum('due') } });
+  } catch (e) { next(e); }
+});
+
 // The product catalog orders are built from: 8 items (1–4 channels × with/without
 // installation), priced from the same setting the service menu quotes.
 const orderCatalog = async () => buildCatalog(await getSetting('menu.info.price_table', ''));
