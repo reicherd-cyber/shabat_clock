@@ -21,7 +21,7 @@ const cleanLanIp = (transport, ip) => {
 import { createUser, getUser, setPin, bcryptHash, setUserEmailAdmin } from '../../services/users.js';
 import { createOrder, addPayment } from '../../services/crm.js';
 import { buildCatalog, priceOrder } from '../../services/catalog.js';
-import { cardcomStatus, ensurePayToken, createManualDocument } from '../../services/cardcom.js';
+import { cardcomStatus, ensurePayToken, createManualDocument, MANUAL_DOC_METHODS } from '../../services/cardcom.js';
 import { contactCard } from '../../services/contactCard.js';
 import { ensureContact } from '../../services/contacts.js';
 import { bridgeCall, callMode } from '../../services/outboundCall.js';
@@ -2065,6 +2065,59 @@ adminRouter.post('/crm/orders/:id/payments', requireWrite, async (req, res, next
     const r = await addPayment({ orderId: Number(req.params.id), amount, method, paidOn, note, doc, actor: adminActor(req) });
     audit(req, 'crm_payment_create', 'crm_payment', r.id, { after: { order_id: r.order_id, amount: r.amount, method: r.method, paid_on: r.paid_on, doc_number: doc?.doc_number || null } });
     res.status(201).json({ id: r.id, doc_url: doc?.doc_url || null, doc_number: doc?.doc_number || null });
+  } catch (e) { next(e); }
+});
+
+// Issue the invoice LATER for a payment that was recorded without one (cash /
+// transfer / Bit). The row is claimed first (doc_type='issuing'), so a double click
+// or two admins can never produce two invoices for one payment.
+adminRouter.post('/crm/payments/:id/invoice', requireWrite, async (req, res, next) => {
+  const id = Number(req.params.id);
+  let claimed = false;
+  try {
+    const [p] = await query(
+      "SELECT id, order_id, amount, method, DATE_FORMAT(paid_on, '%Y-%m-%d') AS paid_on, doc_number, doc_type FROM crm_payments WHERE id = ? AND deleted_at IS NULL", [id]);
+    if (!p) throw errors.notFound();
+    if (p.doc_number || p.doc_type) throw errors.validation('לתשלום הזה כבר הופקה חשבונית');
+    if (!MANUAL_DOC_METHODS[p.method]) throw errors.validation('חשבונית מופקת כאן רק למזומן, להעברה בנקאית או לביט');
+    const claim = await query("UPDATE crm_payments SET doc_type = 'issuing' WHERE id = ? AND doc_type IS NULL AND doc_number IS NULL", [id]);
+    if (!claim.affectedRows) throw errors.validation('החשבונית כבר בהפקה');
+    claimed = true;
+    const doc = await createManualDocument({ orderId: p.order_id, amount: Number(p.amount), method: p.method, paidOn: p.paid_on, reference: req.body?.reference });
+    await query('UPDATE crm_payments SET doc_type = ?, doc_number = ?, doc_url = ? WHERE id = ?', [doc.doc_type, doc.doc_number, doc.doc_url, id]);
+    claimed = false;
+    audit(req, 'crm_payment_invoice', 'crm_payment', id, { after: { doc_number: doc.doc_number, mode: doc.mode } });
+    res.status(201).json({ doc_number: doc.doc_number, doc_url: doc.doc_url });
+  } catch (e) {
+    if (claimed) await query("UPDATE crm_payments SET doc_type = NULL WHERE id = ? AND doc_type = 'issuing'", [id]).catch(() => {});
+    next(e);
+  }
+});
+
+// Email a payment's invoice to the customer (from the Zimna sender, logged in the
+// email log). The address defaults to the customer card's; the admin may type another.
+adminRouter.post('/crm/payments/:id/send-invoice', requireWrite, async (req, res, next) => {
+  try {
+    const [p] = await query(
+      `SELECT p.id, p.amount, p.doc_number, p.doc_url, l.id AS lead_id, l.name, l.email, l.user_id
+         FROM crm_payments p JOIN crm_orders o ON o.id = p.order_id JOIN crm_leads l ON l.id = o.lead_id
+        WHERE p.id = ? AND p.deleted_at IS NULL`, [Number(req.params.id)]);
+    if (!p) throw errors.notFound();
+    if (!p.doc_url) throw errors.validation('לתשלום הזה אין חשבונית');
+    const to = String(req.body?.email || p.email || '').trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) throw errors.validation('כתובת אימייל לא תקינה', { email: 'invalid' });
+    const esc = (t) => String(t).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+    const amount = Number(p.amount).toLocaleString('he-IL');
+    const bodyHtml = `<p>שלום ${esc(p.name)},</p><p>מצורפת חשבונית מס-קבלה מספר <b>${p.doc_number}</b> על סך <b>₪${amount}</b>.</p>`
+      + `<p><a href="${esc(p.doc_url)}" style="display:inline-block;background:#2E4D56;color:#ffffff;text-decoration:none;border-radius:999px;padding:10px 22px;font-weight:bold">לצפייה בחשבונית</a></p><p>תודה שבחרתם בזימנא.</p>`;
+    const from = String(await getSetting('email.broadcast_from', 'זימנא <noreply@zimna.co.il>')).trim();
+    const assetBase = String(await getSetting('email.asset_base', '')).trim() || `${req.protocol}://${req.get('host')}`;
+    await sendEmail({
+      to, subject: `חשבונית מס-קבלה ${p.doc_number} — זימנא`, text: `שלום ${p.name},\nחשבונית מס-קבלה מספר ${p.doc_number} על סך ₪${amount}:\n${p.doc_url}\n\nזימנא`,
+      html: buildEmailHtml(bodyHtml, { assetBase }), kind: 'other', userId: p.user_id || null, adminId: req.auth?.adminId ?? null, ref: `invoice:${p.doc_number}`, from,
+    });
+    audit(req, 'crm_invoice_send', 'crm_payment', p.id, { after: { email: to, doc_number: p.doc_number } });
+    res.json({ sent: true, to });
   } catch (e) { next(e); }
 });
 

@@ -73,12 +73,24 @@ export async function resolveIdentity({ userId = null, leadId = null, phone = nu
     }
   }
 
+  // Every live sales card of this person — by the account link or by any of their
+  // numbers — not just the one picked above: the bot opens a card per order request,
+  // so one customer can hold several, and their orders may sit on any of them.
+  const leadIdSet = new Set(lead ? [lead.id] : []);
+  if (user || phones.size) {
+    const conds = []; const params = [];
+    if (user) { conds.push('user_id = ?'); params.push(user.id); }
+    if (phones.size) { conds.push(`phone IN (${[...phones].map(() => '?').join(',')})`); params.push(...phones); }
+    const more = await query(`SELECT id FROM crm_leads WHERE deleted_at IS NULL AND (${conds.join(' OR ')})`, params);
+    more.forEach((r) => leadIdSet.add(r.id));
+  }
+
   return {
     user: user || null,
     lead: lead || null,
     phones: [...phones],
     userIds: user ? [user.id] : [],
-    leadIds: lead ? [lead.id] : [],
+    leadIds: [...leadIdSet],
   };
 }
 

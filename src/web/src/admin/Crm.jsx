@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { adminApi } from '../api.js';
 import { Card, Button, Input, Select, Modal, ErrorNote, useAsync, SectionHead, FilterSelect, SearchSelect } from '../ui.jsx';
-import { Plus, Minus, Phone, Trash2, UserRound, Link2, FileText, Copy, Check } from 'lucide-react';
+import { Plus, Minus, Phone, Trash2, UserRound, Link2, FileText, Copy, Check, Send, Mail, MessageCircle } from 'lucide-react';
 import { IL_CITIES } from '../cities.js';
 
 // CRM — ניהול לידים ומכירות: מי לא רוצה, מי מתעניין, מי הזמין, מה קנה, כמה
@@ -77,7 +77,12 @@ export function Crm() {
     try { await navigator.clipboard.writeText(payLink.url); setPayLink({ ...payLink, copied: true }); } catch { /* the field is selectable */ }
   };
   // An invoice can be issued here for cash and bank transfer (a card pays through the pay link).
-  const canInvoice = (m) => cardcom.configured && (m === 'cash' || m === 'transfer');
+  const canInvoice = (m) => cardcom.configured && (m === 'cash' || m === 'transfer' || m === 'bit');
+  const [sendInv, setSendInv] = useState(null); // { payment, email, sent, copied } — send an existing invoice
+  const [issueInv, setIssueInv] = useState(null); // payment pending 'issue invoice now' confirmation
+  // wa.me wants an international number without + or leading zero.
+  const waNumber = (phone) => { const d = String(phone || '').split(',')[0].replace(/\D/g, ''); return d.startsWith('0') ? `972${d.slice(1)}` : d; };
+  const invoiceText = (p) => `שלום, מצורפת חשבונית מס-קבלה מספר ${p.doc_number} מזימנא: ${p.doc_url}`;
 
   // Order form helpers: quantities per catalog key; the total is display-only — the
   // server prices the order from the keys.
@@ -326,6 +331,18 @@ export function Crm() {
                             <FileText size={12} />הצג חשבונית {p.doc_number}
                           </a>
                         )}
+                        {p.doc_url && (
+                          <button type="button" title="שליחת החשבונית ללקוח" onClick={() => { setError(null); setSendInv({ payment: p, email: open.email || '', sent: null, copied: false }); }}
+                            className="inline-flex items-center gap-1 text-xs font-semibold rounded-full border border-accent text-accent px-2.5 py-1 hover:bg-surface2 cursor-pointer">
+                            <Send size={12} />שלח
+                          </button>
+                        )}
+                        {!p.doc_url && !p.doc_type && canInvoice(p.method) && (
+                          <button type="button" onClick={() => { setError(null); setIssueInv(p); }}
+                            className="inline-flex items-center gap-1 text-xs font-semibold rounded-full border border-accent text-accent px-2.5 py-1 hover:bg-surface2 cursor-pointer">
+                            <FileText size={12} />הפק חשבונית
+                          </button>
+                        )}
                         <button disabled={busy} title="מחק תשלום" className="text-muted hover:text-off cursor-pointer ms-auto"
                           onClick={() => run(async () => { await adminApi.del(`/crm/payments/${p.id}`); await reopen(); })}>
                           <Trash2 size={13} />
@@ -525,6 +542,61 @@ export function Crm() {
             <div className="flex gap-2">
               <Button disabled={busy || !pickUser.userId} onClick={startOrderForUser}>המשך להזמנה</Button>
               <Button variant="ghost" onClick={() => setPickUser(null)}>ביטול</Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* שליחת חשבונית קיימת ללקוח */}
+      <Modal open={!!sendInv} onClose={() => setSendInv(null)} title={sendInv ? `שליחת חשבונית ${sendInv.payment.doc_number}` : ''}>
+        {sendInv && (
+          <div className="space-y-3">
+            <div className="space-y-1.5">
+              <span className="text-sm font-medium flex items-center gap-1.5"><Mail size={14} />באימייל</span>
+              <div className="flex gap-2">
+                <Input type="email" dir="ltr" placeholder="כתובת האימייל של הלקוח" value={sendInv.email}
+                  onChange={(e) => setSendInv({ ...sendInv, email: e.target.value, sent: null })} />
+                <Button disabled={busy || !sendInv.email.trim()} onClick={() => run(async () => {
+                  const r = await adminApi.post(`/crm/payments/${sendInv.payment.id}/send-invoice`, { email: sendInv.email.trim() });
+                  setSendInv((s) => (s ? { ...s, sent: r.to } : s));
+                })}>שלח</Button>
+              </div>
+              {sendInv.sent && <p className="text-xs" style={{ color: '#006e00' }}>נשלח אל <span dir="ltr">{sendInv.sent}</span> ✓</p>}
+            </div>
+            <div className="flex gap-2 flex-wrap">
+              {waNumber(open?.phone) && (
+                <a href={`https://wa.me/${waNumber(open.phone)}?text=${encodeURIComponent(invoiceText(sendInv.payment))}`} target="_blank" rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 text-sm rounded-[10px] border border-line px-3 py-2 hover:bg-surface2">
+                  <MessageCircle size={15} />פתח בוואטסאפ
+                </a>
+              )}
+              <button type="button" className="inline-flex items-center gap-1.5 text-sm rounded-[10px] border border-line px-3 py-2 hover:bg-surface2 cursor-pointer"
+                onClick={async () => { try { await navigator.clipboard.writeText(sendInv.payment.doc_url); setSendInv({ ...sendInv, copied: true }); } catch { /* ignore */ } }}>
+                {sendInv.copied ? <Check size={15} /> : <Copy size={15} />}{sendInv.copied ? 'הקישור הועתק' : 'העתק קישור'}
+              </button>
+            </div>
+            <p className="text-xs text-muted">וואטסאפ נפתח עם הודעה מוכנה למספר של הלקוח — השליחה עצמה בלחיצה שלכם.</p>
+            <ErrorNote error={error} />
+          </div>
+        )}
+      </Modal>
+
+      {/* הפקת חשבונית לתשלום שנרשם בלי חשבונית */}
+      <Modal open={!!issueInv} onClose={() => setIssueInv(null)} title="להפיק חשבונית?">
+        {issueInv && (
+          <div className="space-y-3">
+            <p className="text-sm">תופק חשבונית מס-קבלה בקארדקום על <b>{ils(issueInv.amount)}</b> ({METHODS[issueInv.method]}, {fmtD(issueInv.paid_on)}){open?.email ? <> ותישלח ל-<span dir="ltr">{open.email}</span></> : ''}.</p>
+            <p className={`text-xs rounded-[10px] px-3 py-2 ${cardcom.mode === 'test' ? 'bg-[#FEF4D6] text-[#92400E]' : 'bg-off-bg text-off'}`}>
+              {cardcom.mode === 'test' ? 'סביבת בדיקות — מסמך בדיקה, לא חשבונית אמיתית.' : 'מסמך חשבונאי אמיתי. אי אפשר למחוק אותו — ביטול רק בחשבונית זיכוי.'}
+            </p>
+            <ErrorNote error={error} />
+            <div className="flex gap-2">
+              <Button disabled={busy} onClick={() => run(async () => {
+                await adminApi.post(`/crm/payments/${issueInv.id}/invoice`, {});
+                setIssueInv(null);
+                await reopen();
+              })}>כן, הפק חשבונית</Button>
+              <Button variant="ghost" onClick={() => setIssueInv(null)}>ביטול</Button>
             </div>
           </div>
         )}

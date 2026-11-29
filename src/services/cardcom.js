@@ -18,6 +18,8 @@ const API = 'https://secure.cardcom.solutions/api/v11/';
 // GetLpResult codes that mean "the customer has not finished yet" (not a failure).
 const PENDING_CODES = new Set([5117, 5118, 5119]);
 export const DOC_TYPE = 'TaxInvoiceAndReceipt'; // חשבונית מס-קבלה
+// Non-card payments we can issue an invoice for, and how the payment line reads.
+export const MANUAL_DOC_METHODS = { cash: 'מזומן', transfer: 'העברה בנקאית', bit: 'ביט' };
 
 // ── pure helpers (unit-tested) ────────────────────────────────────────────────
 
@@ -242,8 +244,8 @@ export async function createManualDocument({ orderId, amount, method, paidOn, re
   const amt = round2(amount);
   const body = { ApiName: c.apiName, ApiPassword: c.apiPassword, Document: documentFor(found.lead, productsFor(found.order, amt)) };
   if (method === 'cash') body.Cash = amt;
-  else if (method === 'transfer') body.CustomFields = [{ TranDate: paidOn, Description: 'העברה בנקאית', asmacta: String(reference || '').slice(0, 30), Sum: amt }];
-  else throw errors.validation('חשבונית מופקת כאן רק למזומן או להעברה בנקאית');
+  else if (MANUAL_DOC_METHODS[method]) body.CustomFields = [{ TranDate: paidOn, Description: MANUAL_DOC_METHODS[method], asmacta: String(reference || '').slice(0, 30), Sum: amt }];
+  else throw errors.validation('חשבונית מופקת כאן רק למזומן, להעברה בנקאית או לביט');
   const res = await post('Documents/CreateDocument', body);
   if (Number(res.ResponseCode) !== 0 || !res.DocumentNumber) {
     throw errors.validation(`קארדקום דחה את הפקת החשבונית: ${res.Description || res.ResponseCode}`);
