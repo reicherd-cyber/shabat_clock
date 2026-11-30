@@ -605,7 +605,15 @@ export function Recordings() {
         <span className="text-[12.5px] text-muted inline-flex items-center gap-1.5">
           <Mic size={12} />{VOICE_HE[r.voice] || r.voice}
         </span>
-        <span className="inline-flex items-center gap-1.5">
+        <span className="inline-flex items-center gap-1.5 flex-wrap justify-end">
+          {/* A person recorded this one (not the neural voice) — in the demo version, or already live. */}
+          {(r.dev?.voice === 'self' || r.voice === 'self') && (
+            <span className="text-[12px] font-medium px-2 py-0.5 rounded-full inline-flex items-center gap-1"
+              style={{ background: '#DCFCE7', color: '#166534' }}
+              title={r.voice === 'self' ? 'ההקלטה החיה הוקלטה בקול אנושי' : 'גרסת הדמו הוקלטה בקול אנושי'}>
+              <Mic size={11} />קול אנושי
+            </span>
+          )}
           {r.dev && (
             <span className="text-[12px] font-medium px-2 py-0.5 rounded-full inline-flex items-center gap-1"
               style={{ background: '#E0E7FF', color: '#4338CA' }} title="קיימת גרסת דמו שטרם פורסמה לפרודקשן">
