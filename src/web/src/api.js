@@ -108,5 +108,7 @@ export const adminApi = {
 
 export const publicApi = {
   get: (p) => call('GET', p, undefined, null),
-  post: (p, b) => call('POST', p, b, null),
+  // `token` is optional: the pay page sends the admin token when one exists (a
+  // test-mode server only lets a logged-in admin open a payment page).
+  post: (p, b, token = null) => call('POST', p, b, token),
 };

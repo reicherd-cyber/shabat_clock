@@ -1,7 +1,7 @@
 // §3.3 admin panel. support = read-only [D15]; every write audit-logged.
 import { Router, raw } from 'express';
 import { query, withTransaction, pool, poolStats } from '../../db/pool.js';
-import { errors } from '../../config/errors.js';
+import { errors, ApiError } from '../../config/errors.js';
 import { requireAdmin, requireWrite, requireSuperadmin, signUserToken, invalidateSession } from '../middleware.js';
 import { isIP } from 'node:net';
 import fs from 'node:fs/promises';
@@ -2098,16 +2098,38 @@ adminRouter.post('/crm/orders/:id/payments', requireWrite, async (req, res, next
     const method = String(req.body?.method || 'cash');
     const paidOn = String(req.body?.paid_on || '').slice(0, 10);
     const amount = Number(req.body?.amount);
-    // Invoice first: if Cardcom refuses the document, nothing is recorded.
+    const wantDoc = Boolean(req.body?.issue_document);
+    if (wantDoc && !MANUAL_DOC_METHODS[method]) throw errors.validation('חשבונית מופקת כאן רק למזומן, להעברה בנקאית או לביט');
+    const noteOf = (d) => [req.body?.note, req.body?.reference ? `אסמכתא ${String(req.body.reference).slice(0, 30)}` : null, d?.mode === 'test' ? 'בדיקה' : null].filter(Boolean).join(' · ') || null;
+    // The payment row is written FIRST (validated, claimed as doc_type='issuing'),
+    // the invoice second. The other order — invoice, then row — left a real,
+    // undeletable tax invoice with no payment whenever the row failed to save, and
+    // the retry issued a second one. Same rows as the admin assistant writes.
+    const r = await addPayment({ orderId: Number(req.params.id), amount, method, paidOn, note: noteOf(null), doc: wantDoc ? { doc_type: 'issuing' } : null, actor: adminActor(req) });
     let doc = null;
-    if (req.body?.issue_document) {
-      if (!Number.isFinite(amount) || amount <= 0) throw errors.validation('amount must be > 0', { amount: '>0' });
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(paidOn)) throw errors.validation('paid_on must be YYYY-MM-DD', { paid_on: 'date' });
-      doc = await createManualDocument({ orderId: Number(req.params.id), amount, method, paidOn, reference: req.body?.reference });
+    if (wantDoc) {
+      try {
+        doc = await createManualDocument({ orderId: Number(req.params.id), amount, method, paidOn, reference: req.body?.reference });
+      } catch (e) {
+        if (e instanceof ApiError) {
+          // Cardcom REFUSED (or isn't configured): no invoice exists, so — as
+          // before — nothing is recorded. Undo the row this request just wrote.
+          await query("DELETE FROM crm_payments WHERE id = ? AND doc_type = 'issuing'", [r.id]).catch(() => {});
+          throw e;
+        }
+        // No answer (timeout / broken reply): the invoice may or may not exist.
+        // Keep the payment, keep the claim — a blind retry could issue a second one.
+        console.error(`[cardcom] invoice outcome unknown for payment ${r.id}: ${e.message}`);
+        audit(req, 'crm_payment_create', 'crm_payment', r.id, { after: { order_id: r.order_id, amount: r.amount, method: r.method, paid_on: r.paid_on, invoice: 'unknown' } });
+        throw new ApiError(502, 'CARDCOM_UNKNOWN', 'התשלום נרשם, אבל קארדקום לא ענה ולא ידוע אם החשבונית הופקה. אל תרשמו את התשלום שוב — בדקו בקארדקום, ואם אין חשבונית הפיקו אותה מהשורה של התשלום.');
+      }
+      try {
+        await query('UPDATE crm_payments SET doc_type = ?, doc_number = ?, doc_url = ?, note = ? WHERE id = ?', [doc.doc_type, doc.doc_number, doc.doc_url, noteOf(doc), r.id]);
+      } catch (e) {
+        // Issued but not saved: the row stays 'issuing' (no second invoice); the number is in the log + audit.
+        console.error(`[cardcom] invoice ${doc.doc_number} issued for payment ${r.id} but not saved: ${e.message}`);
+      }
     }
-    const note = [req.body?.note, req.body?.reference ? `אסמכתא ${String(req.body.reference).slice(0, 30)}` : null, doc?.mode === 'test' ? 'בדיקה' : null].filter(Boolean).join(' · ') || null;
-    // Same rows as the admin assistant writes (services/crm.js).
-    const r = await addPayment({ orderId: Number(req.params.id), amount, method, paidOn, note, doc, actor: adminActor(req) });
     audit(req, 'crm_payment_create', 'crm_payment', r.id, { after: { order_id: r.order_id, amount: r.amount, method: r.method, paid_on: r.paid_on, doc_number: doc?.doc_number || null } });
     res.status(201).json({ id: r.id, doc_url: doc?.doc_url || null, doc_number: doc?.doc_number || null });
   } catch (e) { next(e); }
@@ -2115,7 +2137,10 @@ adminRouter.post('/crm/orders/:id/payments', requireWrite, async (req, res, next
 
 // Issue the invoice LATER for a payment that was recorded without one (cash /
 // transfer / Bit). The row is claimed first (doc_type='issuing'), so a double click
-// or two admins can never produce two invoices for one payment.
+// or two admins can never produce two invoices for one payment. The claim is
+// released only when Cardcom itself REFUSED; with no answer (timeout) or after a
+// crash it stays 'issuing', because the invoice may exist. The admin gets out of
+// that state on purpose: after checking in Cardcom, `retry: true` retakes it.
 adminRouter.post('/crm/payments/:id/invoice', requireWrite, async (req, res, next) => {
   const id = Number(req.params.id);
   let claimed = false;
@@ -2123,14 +2148,29 @@ adminRouter.post('/crm/payments/:id/invoice', requireWrite, async (req, res, nex
     const [p] = await query(
       "SELECT id, order_id, amount, method, DATE_FORMAT(paid_on, '%Y-%m-%d') AS paid_on, doc_number, doc_type FROM crm_payments WHERE id = ? AND deleted_at IS NULL", [id]);
     if (!p) throw errors.notFound();
-    if (p.doc_number || p.doc_type) throw errors.validation('לתשלום הזה כבר הופקה חשבונית');
+    const stuck = p.doc_type === 'issuing' && !p.doc_number;
+    if (p.doc_number || (p.doc_type && !stuck)) throw errors.validation('לתשלום הזה כבר הופקה חשבונית');
+    if (stuck && req.body?.retry !== true) throw errors.validation('הפקה קודמת לא הושלמה — בדקו בקארדקום שאין חשבונית לפני הפקה חוזרת');
     if (!MANUAL_DOC_METHODS[p.method]) throw errors.validation('חשבונית מופקת כאן רק למזומן, להעברה בנקאית או לביט');
-    const claim = await query("UPDATE crm_payments SET doc_type = 'issuing' WHERE id = ? AND doc_type IS NULL AND doc_number IS NULL", [id]);
-    if (!claim.affectedRows) throw errors.validation('החשבונית כבר בהפקה');
-    claimed = true;
-    const doc = await createManualDocument({ orderId: p.order_id, amount: Number(p.amount), method: p.method, paidOn: p.paid_on, reference: req.body?.reference });
-    await query('UPDATE crm_payments SET doc_type = ?, doc_number = ?, doc_url = ? WHERE id = ?', [doc.doc_type, doc.doc_number, doc.doc_url, id]);
-    claimed = false;
+    if (!stuck) {
+      const claim = await query("UPDATE crm_payments SET doc_type = 'issuing' WHERE id = ? AND doc_type IS NULL AND doc_number IS NULL", [id]);
+      if (!claim.affectedRows) throw errors.validation('החשבונית כבר בהפקה');
+    }
+    let doc;
+    try {
+      doc = await createManualDocument({ orderId: p.order_id, amount: Number(p.amount), method: p.method, paidOn: p.paid_on, reference: req.body?.reference });
+    } catch (e) {
+      if (e instanceof ApiError) { claimed = true; throw e; } // refused: nothing issued → release
+      console.error(`[cardcom] invoice outcome unknown for payment ${id}: ${e.message}`);
+      throw new ApiError(502, 'CARDCOM_UNKNOWN', 'קארדקום לא ענה ולא ידוע אם החשבונית הופקה. בדקו בקארדקום לפני הפקה חוזרת.');
+    }
+    try {
+      await query('UPDATE crm_payments SET doc_type = ?, doc_number = ?, doc_url = ? WHERE id = ?', [doc.doc_type, doc.doc_number, doc.doc_url, id]);
+    } catch (e) {
+      console.error(`[cardcom] invoice ${doc.doc_number} issued for payment ${id} but not saved: ${e.message}`);
+      audit(req, 'crm_payment_invoice', 'crm_payment', id, { after: { doc_number: doc.doc_number, mode: doc.mode, saved: false } });
+      throw new ApiError(500, 'INVOICE_NOT_SAVED', `חשבונית ${doc.doc_number} הופקה בקארדקום אבל לא נשמרה כאן. אל תפיקו שוב.`);
+    }
     audit(req, 'crm_payment_invoice', 'crm_payment', id, { after: { doc_number: doc.doc_number, mode: doc.mode } });
     res.status(201).json({ doc_number: doc.doc_number, doc_url: doc.doc_url });
   } catch (e) {

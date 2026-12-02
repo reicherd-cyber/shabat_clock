@@ -94,3 +94,11 @@ test('paidFields: keeps the transaction and invoice details', () => {
   assert.equal(g.doc_number, 8);
   assert.equal(paidFields({ TranzactionInfo: { TranzactionId: 5 } }).last4, null);
 });
+
+// ── regression: attachment ids can never leave the attachments folder ────────
+test('resolveAttachments: an id that walks out of the folder is ignored', async () => {
+  const { resolveAttachments } = await import('../src/services/emailAttachments.js');
+  for (const id of ['aaaaaaaaaaaaaaaa__/../../../.env', 'aaaaaaaaaaaaaaaa__..\..\..\.env', 'aaaaaaaaaaaaaaaa__../package.json', 'aaaaaaaaaaaaaaaa__.env', 'aaaaaaaaaaaaaaaa__a/b.pdf']) {
+    assert.deepEqual(resolveAttachments([id]), [], id);
+  }
+});

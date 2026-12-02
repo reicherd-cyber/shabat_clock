@@ -12,6 +12,7 @@
 // stored copy (`redact`): an admin must never be able to read a live code out
 // of the log and sign in as someone else.
 import { env } from '../config/env.js';
+import { emailAllowed } from '../config/sandbox.js';
 import { query } from '../db/pool.js';
 
 export const EMAIL_KINDS = ['user_otp', 'admin_otp', 'health_alert', 'support_reply', 'broadcast', 'other'];
@@ -104,7 +105,9 @@ const providerName = () => (!env.smtp.host ? 'dev' : env.smtp.host === 'smtp.res
 const mask = (s, redact) => redact.reduce((acc, r) => (r ? acc.split(String(r)).join('••••••') : acc), String(s ?? ''));
 
 export async function sendEmail({ to, subject, text, html = null, kind = 'other', userId = null, adminId = null, ref = null, redact = [], from = null, attachments = [] }) {
-  const provider = providerName();
+  // Sandbox (database is a copy of production): only allow-listed addresses get
+  // real mail; everything else takes the console-only 'dev' path below.
+  const provider = emailAllowed(to) ? providerName() : 'dev';
   const fromAddr = from || env.smtp.from; // a per-send override (e.g. the Zimna broadcast sender), else the default
   const t0 = Date.now();
   let status = 'sent';

@@ -1,6 +1,8 @@
 // Shelly Gen2 (Pro 2) control over its local HTTP RPC API.
 // The system's relay_no is 1-based; Shelly switch channels are 0-based → channel = relay_no - 1.
 // Actions are absolute on/off (matches the system's idempotent command model).
+import { assertDeviceCommand, sandboxOn } from '../config/sandbox.js';
+
 const HTTP_TIMEOUT_MS = 5000;
 
 export function channelFor(relayNo) {
@@ -16,6 +18,9 @@ async function rpc(ip, method, params) {
 
 // Set a relay absolute state. Returns the previous output state Shelly reports.
 export async function shellySet(ip, relayNo, on) {
+  // By IP there is no MAC to check against the sandbox allow-list — refuse outright
+  // (shellyDispatch below checks LAN units by MAC before it gets here).
+  if (sandboxOn()) { const e = new Error('sandbox: Switch.Set by IP not sent'); e.sandbox = true; throw e; }
   return rpc(ip, 'Switch.Set', { id: channelFor(relayNo), on: on ? 'true' : 'false' });
 }
 
@@ -31,6 +36,7 @@ export async function shellyCall({ device_uid, transport, ip_address }, method, 
     if (reply.error) throw rpcError(reply.error);
     return reply.result;
   }
+  assertDeviceCommand(device_uid, method); // the MQTT path checks inside shellyMqttRpc
   const res = await fetch(`http://${ip_address}/rpc`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -58,7 +64,8 @@ export async function shellyDispatch(device, relayNo, on) {
   if (device.transport === 'mqtt') {
     return shellyCall(device, 'Switch.Set', { id: channelFor(relayNo), on });
   }
-  return shellySet(device.ip_address, relayNo, on);
+  assertDeviceCommand(device.device_uid, 'Switch.Set');
+  return rpc(device.ip_address, 'Switch.Set', { id: channelFor(relayNo), on: on ? 'true' : 'false' });
 }
 
 // Power-on behavior. Two settings decide what a channel does after a reboot or

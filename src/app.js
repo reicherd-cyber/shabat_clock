@@ -67,7 +67,8 @@ export function createApp() {
 
   app.get('/healthz', async (req, res) => {
     const { appVersion } = await import('./config/version.js');
-    res.json({ ok: true, version: appVersion.commit, version_date: appVersion.date });
+    const { sandboxOn } = await import('./config/sandbox.js');
+    res.json({ ok: true, version: appVersion.commit, version_date: appVersion.date, ...(sandboxOn() ? { sandbox: true } : {}) });
   });
 
   // Digital Asset Links — ties the Play-Store Android app (a TWA wrapper around this

@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { query, withTransaction } from '../db/pool.js';
 import { errors } from '../config/errors.js';
 import { env } from '../config/env.js';
+import { phoneAllowed, sandboxOn } from '../config/sandbox.js';
 import { bcryptHash, bcryptCompare } from './users.js';
 import { recordFailure, isLockedOut } from './authFailures.js';
 import { OTP_TTL_MIN, OTP_PHONE_ADD_TTL_MIN, OTP_MAX_ATTEMPTS } from '../config/constants.js';
@@ -14,6 +15,10 @@ async function deliverOtp(phone, code) {
   // call fails. Strictly 'development' — staging shares the production DB, so
   // its log must never carry real users' codes.
   if (env.nodeEnv === 'development') console.log(`[dev] OTP for ${phone}: ${code}`);
+
+  // Sandbox (database is a copy of production): never ring a phone outside the
+  // allow-list. The code is for this server's own copy, so it is safe to print.
+  if (sandboxOn() && !phoneAllowed(phone)) { console.log(`[sandbox] OTP for ${phone}: ${code} (no call placed)`); return; }
 
   // Prefer an API-key token; fall back to legacy user:pass. No creds → dev-log only.
   const token = env.otpYemot.token || (env.otpYemot.user ? `${env.otpYemot.user}:${env.otpYemot.pass}` : '');

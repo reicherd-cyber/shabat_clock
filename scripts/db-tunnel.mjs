@@ -7,7 +7,8 @@
 //
 // Usage: npm run db:tunnel   (keep it running; Ctrl+C to close)
 // Config comes from .env:
-//   DB_TUNNEL_SSH        e.g. root@188.166.29.235
+//   DB_TUNNEL_SSH        e.g. root@167.99.19.11
+//   DB_TUNNEL_SSH_PORT   the droplet's SSH port (default 22; the droplet listens on 49222)
 //   DB_TUNNEL_KEY        e.g. C:\Users\me\.ssh\digitalocean_key
 //   DB_TUNNEL_REMOTE     e.g. db-mysql-xxx.ondigitalocean.com:25060
 //   DB_TUNNEL_LOCAL_PORT e.g. 3307
@@ -27,8 +28,13 @@ const sshTarget = need('DB_TUNNEL_SSH');
 const key = need('DB_TUNNEL_KEY');
 const remote = need('DB_TUNNEL_REMOTE');
 const localPort = process.env.DB_TUNNEL_LOCAL_PORT || '3307';
+const sshPort = String(process.env.DB_TUNNEL_SSH_PORT || '22').trim();
+if (!/^\d{1,5}$/.test(sshPort)) {
+  console.error('DB_TUNNEL_SSH_PORT must be a port number');
+  process.exit(1);
+}
 
-console.log(`Tunneling localhost:${localPort} -> ${remote} via ${sshTarget}`);
+console.log(`Tunneling localhost:${localPort} -> ${remote} via ${sshTarget} (ssh port ${sshPort})`);
 console.log('DEV USES THE PRODUCTION DB. Keep this window open while developing. Ctrl+C to close.');
 
 // The connection occasionally resets (ISP/CGNAT); without a reconnect the dev
@@ -41,6 +47,7 @@ const start = () => {
     'ssh',
     [
       '-N',
+      '-p', sshPort,
       '-i', key,
       '-o', 'ExitOnForwardFailure=yes',
       '-o', 'ServerAliveInterval=30',

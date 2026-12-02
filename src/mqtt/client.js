@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import mqtt from 'mqtt';
 import { env } from '../config/env.js';
 import { isPrimary } from '../config/role.js';
+import { assertDeviceCommand } from '../config/sandbox.js';
 import { replyIsFrom, replyTopicUid, replySrcFor } from './reply-src.js';
 import { query } from '../db/pool.js';
 import { buildWirePayload } from '../services/schedulePayload.js';
@@ -214,6 +215,8 @@ async function handleShellyMessage(topic, buf) {
 // JSON-RPC request to a Shelly through the broker; resolves the device's reply
 // or null on timeout (device offline / not connected to the broker).
 export function shellyMqttRpc(deviceUid, method, params = undefined, timeoutMs = 5000) {
+  // Sandbox (database is a copy of production): only allow-listed units may be changed.
+  try { assertDeviceCommand(deviceUid, method); } catch (e) { return Promise.reject(e); }
   const prefix = `shellypro2-${deviceUid}`;
   const id = nextRpcId();
   return new Promise((resolve, reject) => {
@@ -244,6 +247,7 @@ export function shellyMqttRpc(deviceUid, method, params = undefined, timeoutMs =
 // ── commands ────────────────────────────────────────────────
 
 export function publishCommand(uid, payload) {
+  try { assertDeviceCommand(uid, 'cmd'); } catch (e) { return Promise.reject(e); }
   return new Promise((resolve, reject) => {
     connectMqtt().publish(`dev/${uid}/cmd`, JSON.stringify(payload), { qos: 1 }, (err) => {
       if (err) reject(err); else resolve();

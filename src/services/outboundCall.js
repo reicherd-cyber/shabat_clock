@@ -16,6 +16,7 @@
 // the full Yemot response is stored in callbacks.detail for the first calls.
 import { query } from '../db/pool.js';
 import { env } from '../config/env.js';
+import { phoneAllowed } from '../config/sandbox.js';
 import { errors } from '../config/errors.js';
 import { normalizePhone, isValidIsraeliPhone } from './phone.js';
 
@@ -41,6 +42,9 @@ export async function bridgeCall({ customerPhone, agentPhone, leadId = null, use
   const agent = normalizePhone(agentPhone);
   // In mobile mode an agent number is required; in SIP mode the softphone is the agent.
   if (!sip && (!agent || !isValidIsraeliPhone(agent))) throw errors.validation('יש להזין מספר נציג לחיוג', { agent_phone: 'invalid' });
+
+  // Sandbox (database is a copy of production): never ring a real customer.
+  if (!phoneAllowed(customer)) throw errors.validation('סביבת בדיקות — חיוג רק למספרים שברשימת SANDBOX_PHONES', { phone: 'sandbox' });
 
   const callerId = env.callbackCallerId || env.otpYemot.callerId || '';
   const token = yemotToken();

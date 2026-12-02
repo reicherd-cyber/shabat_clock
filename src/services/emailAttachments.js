@@ -20,7 +20,11 @@ function sanitizeName(name) {
   return clean.slice(0, 120);
 }
 
-const STORED = /^([a-f0-9]{16})__(.+)$/; // <hex-id>__<original>
+// <hex-id>__<original>. The tail is limited to exactly what sanitizeName() can
+// produce — no slashes, no leading dot — so an id from the compose form can never
+// walk out of the folder ("<hex>__/../../.env" used to resolve to the server's .env).
+const STORED = /^([a-f0-9]{16})__((?!\.)[\p{L}\p{N}._-]{1,120})$/u;
+const insideDir = (p) => path.resolve(p).startsWith(path.resolve(DIR) + path.sep);
 
 export function saveEmailAttachment(buf, filename) {
   if (!buf || buf.length < 1) { const e = new Error('קובץ ריק'); e.statusCode = 400; throw e; }
@@ -40,7 +44,7 @@ export function resolveAttachments(ids) {
     const m = STORED.exec(String(raw || ''));
     if (!m) continue;
     const p = path.join(DIR, m[0]);
-    if (!existsSync(p)) continue;
+    if (!insideDir(p) || !existsSync(p)) continue;
     out.push({ filename: m[2], content: readFileSync(p) }); // content = Buffer
   }
   return out;

@@ -5,6 +5,8 @@
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { errors } from '../../config/errors.js';
+import { query } from '../../db/pool.js';
+import { requireAdmin } from '../middleware.js';
 import { orderWithLead, createPaymentPage, settle, cardcomStatus } from '../../services/cardcom.js';
 
 export const payRouter = Router();
@@ -41,7 +43,19 @@ payRouter.get('/pay/:token', limiter, async (req, res, next) => {
 payRouter.post('/pay/:token/start', limiter, async (req, res, next) => {
   try {
     if (!TOKEN.test(String(req.params.token || ''))) throw errors.notFound();
-    const r = await createPaymentPage({ payToken: req.params.token, baseUrl: baseUrl(req), actor: 'customer' });
+    // A TEST-mode server shares the database (and the pay tokens) with production,
+    // and a sandbox payment is recorded like money: a customer who swapped the host
+    // of their link could "pay" a real order with a published test card. So on a
+    // test-mode server only a logged-in superadmin may open a payment page.
+    let actor = 'customer';
+    if ((await cardcomStatus()).mode === 'test') {
+      const ok = await new Promise((resolve) => requireAdmin(req, res, (err) => resolve(!err && req.auth?.role === 'superadmin')));
+      if (!ok) throw errors.forbidden('סביבת בדיקות — תשלום כאן זמין רק למנהל מחובר');
+      actor = 'admin-test';
+    }
+    // After a failed/cancelled attempt the old page may be dead — open a new one.
+    const fresh = ['fail', 'cancel'].includes(String(req.body?.after || ''));
+    const r = await createPaymentPage({ payToken: req.params.token, baseUrl: baseUrl(req), actor, fresh });
     res.status(201).json({ url: r.url });
   } catch (e) { next(e); }
 });
@@ -54,10 +68,15 @@ payRouter.get('/pay/:token/status', limiter, async (req, res, next) => {
     let result = null;
     const txId = Number(req.query.t);
     if (Number.isInteger(txId) && txId > 0) {
-      const found = await orderWithLead('o.pay_token = ?', req.params.token);
-      const { query } = await import('../../db/pool.js');
-      const [tx] = await query('SELECT id FROM cardcom_transactions WHERE id = ? AND order_id = ?', [txId, found.order.id]);
-      if (tx) result = await settle(tx.id);
+      const [tx] = await query('SELECT id, status, doc_url FROM cardcom_transactions WHERE id = ? AND order_id = ?', [txId, s.order_id]);
+      // Cardcom slow or answering garbage must not turn into "invalid link" for a
+      // customer who has just paid: report what we know and let the page re-check.
+      if (tx) {
+        try { result = await settle(tx.id); } catch (e) {
+          console.warn(`[cardcom] status tx ${tx.id}: ${e.message}`);
+          result = { status: tx.status === 'paid' ? 'paid' : 'pending', doc_url: tx.doc_url, unverified: true };
+        }
+      }
     }
     res.json({ ...(result ? await summary(req.params.token) : s), payment: result ? { status: result.status, doc_url: result.doc_url || null } : null });
   } catch (e) { next(e); }

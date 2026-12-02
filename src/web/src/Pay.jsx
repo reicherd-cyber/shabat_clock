@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
-import { publicApi } from './api.js';
+import { publicApi, tokens } from './api.js';
 import { Wordmark } from './ui.jsx';
 
 // The customer's pay page — reached from the link we send (no login; the link's
@@ -30,7 +30,13 @@ export default function Pay() {
         // Cardcom can take a moment to finalize — re-check a few times after a success return.
         if (back === 'ok' && d.payment?.status === 'pending' && tries < 6) { tries += 1; setTimeout(load, 2500); return; }
         setChecking(false);
-      } catch (e) { if (!stop) { setError(e); setChecking(false); } }
+      } catch (e) {
+        if (stop) return;
+        // A hiccup right after paying must not read as "invalid link": try again a
+        // few times (a link that really is invalid answers 404 — no point retrying).
+        if (e.status !== 404 && tries < 6) { tries += 1; setTimeout(load, 2500); return; }
+        setError(e); setChecking(false);
+      }
     };
     load();
     return () => { stop = true; };
@@ -39,12 +45,14 @@ export default function Pay() {
   const pay = async () => {
     setBusy(true); setError(null);
     try {
-      const r = await publicApi.post(`/pay/${token}/start`, {});
+      const r = await publicApi.post(`/pay/${token}/start`, { after: back || undefined }, tokens.admin || null);
       window.location.assign(r.url);
     } catch (e) { setError(e); setBusy(false); }
   };
 
   const paidNow = data?.payment?.status === 'paid';
+  // Came back as "ok" but the server (which asks Cardcom) says this attempt failed.
+  const failedNow = back === 'ok' && data?.payment?.status === 'failed';
   const settled = data && data.due <= 0;
 
   return (
@@ -54,7 +62,11 @@ export default function Pay() {
 
       <div className="w-full max-w-md bg-surface rounded-[18px] shadow-[0_10px_40px_rgba(0,0,0,.18)] overflow-hidden">
         {!data && !error && <p className="p-8 text-center text-muted">טוען…</p>}
-        {error && !data && <p className="p-8 text-center text-off">הקישור אינו תקין או שפג תוקפו.</p>}
+        {error && !data && (
+          <p className="p-8 text-center text-off">
+            {error.status === 404 ? 'הקישור אינו תקין או שפג תוקפו.' : 'לא הצלחנו לטעון את הדף כרגע. אם שילמתם — התשלום נשמר; נסו לרענן בעוד רגע.'}
+          </p>
+        )}
 
         {data && (
           <>
@@ -90,14 +102,17 @@ export default function Pay() {
                   {data.payment.doc_url && <div className="mt-1"><a className="underline" href={data.payment.doc_url} target="_blank" rel="noreferrer">להורדת החשבונית</a></div>}
                 </div>
               )}
-              {!checking && back === 'ok' && !paidNow && !settled && (
+              {!checking && failedNow && !settled && (
+                <p className="rounded-xl bg-off-bg text-off px-4 py-3 text-sm text-center">התשלום לא אושר על ידי חברת האשראי. אפשר לנסות שוב; אם בכל זאת חויבתם — צרו קשר ונבדוק.</p>
+              )}
+              {!checking && back === 'ok' && !paidNow && !failedNow && !settled && (
                 <p className="rounded-xl bg-[#FEF4D6] text-[#92400E] px-4 py-3 text-sm text-center">התשלום עדיין לא אושר. אם חויבתם — האישור יתעדכן בדקות הקרובות; אין צורך לשלם שוב.</p>
               )}
               {!checking && (back === 'fail' || back === 'cancel') && !settled && (
                 <p className="rounded-xl bg-off-bg text-off px-4 py-3 text-sm text-center">{back === 'cancel' ? 'התשלום בוטל.' : 'התשלום לא עבר.'} לא בוצע חיוב — אפשר לנסות שוב.</p>
               )}
               {error && data && <p className="text-off text-sm text-center">{String(error.message || error)}</p>}
-              {data.cancelled ? <p className="text-center text-sm text-muted">ההזמנה בוטלה.</p> : !settled && !checking && back !== 'ok' && (
+              {data.cancelled ? <p className="text-center text-sm text-muted">ההזמנה בוטלה.</p> : !settled && !checking && (back !== 'ok' || failedNow) && (
                 <button onClick={pay} disabled={busy}
                   className="w-full h-12 rounded-full bg-accent text-white font-semibold text-[15px] cursor-pointer hover:bg-accent-dk disabled:opacity-60 transition-colors">
                   {busy ? 'פותח דף תשלום…' : `לתשלום מאובטח · ${ils(data.due)}`}

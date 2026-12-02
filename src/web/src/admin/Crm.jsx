@@ -349,6 +349,13 @@ export function Crm() {
                             <FileText size={12} />הפק חשבונית
                           </button>
                         )}
+                        {/* הפקה שלא הושלמה (קארדקום לא ענה): ייתכן שהחשבונית קיימת */}
+                        {!p.doc_url && !p.doc_number && p.doc_type === 'issuing' && canInvoice(p.method) && (
+                          <button type="button" title="הפקה קודמת לא הושלמה" onClick={() => { setError(null); setIssueInv({ ...p, retry: true }); }}
+                            className="inline-flex items-center gap-1 text-xs font-semibold rounded-full border border-[#92400E] text-[#92400E] px-2.5 py-1 hover:bg-[#FEF4D6] cursor-pointer">
+                            <FileText size={12} />חשבונית לא הושלמה
+                          </button>
+                        )}
                         <button disabled={busy} title="מחק תשלום" className="text-muted hover:text-off cursor-pointer ms-auto"
                           onClick={() => run(async () => { await adminApi.del(`/crm/payments/${p.id}`); await reopen(); })}>
                           <Trash2 size={13} />
@@ -595,10 +602,15 @@ export function Crm() {
             <p className={`text-xs rounded-[10px] px-3 py-2 ${cardcom.mode === 'test' ? 'bg-[#FEF4D6] text-[#92400E]' : 'bg-off-bg text-off'}`}>
               {cardcom.mode === 'test' ? 'סביבת בדיקות — מסמך בדיקה, לא חשבונית אמיתית.' : 'מסמך חשבונאי אמיתי. אי אפשר למחוק אותו — ביטול רק בחשבונית זיכוי.'}
             </p>
+            {issueInv.retry && (
+              <p className="text-xs rounded-[10px] px-3 py-2 bg-[#FEF4D6] text-[#92400E]">
+                הפקה קודמת לתשלום הזה לא הושלמה, וייתכן שהחשבונית כבר קיימת בקארדקום. בדקו שם לפני שממשיכים — הפקה חוזרת תיצור חשבונית נוספת.
+              </p>
+            )}
             <ErrorNote error={error} />
             <div className="flex gap-2">
               <Button disabled={busy} onClick={() => run(async () => {
-                await adminApi.post(`/crm/payments/${issueInv.id}/invoice`, {});
+                await adminApi.post(`/crm/payments/${issueInv.id}/invoice`, issueInv.retry ? { retry: true } : {});
                 setIssueInv(null);
                 await reopen();
               })}>כן, הפק חשבונית</Button>

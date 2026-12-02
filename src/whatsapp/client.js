@@ -3,6 +3,7 @@
 // conversation and a failed delivery is visible. Without WHATSAPP_TOKEN (dev)
 // nothing leaves the machine — the text is printed to the console instead.
 import { env } from '../config/env.js';
+import { phoneAllowed } from '../config/sandbox.js';
 import { query } from '../db/pool.js';
 
 const GRAPH = 'https://graph.facebook.com';
@@ -76,7 +77,8 @@ export async function downloadMedia(mediaId, { maxBytes = Infinity, fetchImpl = 
 // carries a secret — a one-time link is sent whole and logged masked.
 async function send({ phone, userId, kind, body, payload, logBody = null }) {
   const kept = logBody ?? body;
-  if (!env.whatsapp.token || !env.whatsapp.phoneNumberId) {
+  // (sandbox: a phone outside the allow-list is logged, never messaged)
+  if (!env.whatsapp.token || !env.whatsapp.phoneNumberId || !phoneAllowed(phone)) {
     console.log(`[whatsapp:dev] → ${phone} (${kind}):\n${kept}`);
     await record({ phone, userId, kind, body: kept, status: 'dev' });
     return { ok: true, dev: true };

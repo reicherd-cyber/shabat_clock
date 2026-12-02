@@ -156,7 +156,7 @@ async function flushImmediate(kind) {
   }
 }
 
-async function alertAdmins(key, subject, text) {
+export async function alertAdmins(key, subject, text) {
   if (!active()) return;
   const last = alertTimes.get(key) ?? 0;
   if (Date.now() - last < ALERT_COOLDOWN_MS) return;

@@ -141,6 +141,19 @@ async function shellyStateIs(s, action) {
   }
 }
 
+// True when the customer switched this channel BY HAND (phone, site, WhatsApp,
+// admin) after the occurrence was due. The backup window opens 2 minutes after
+// the due time, so a "wrong" live state there is not proof the local job
+// missed: the unit ran the scheduled OFF and the customer turned it back ON a
+// minute later — the backup then switched it OFF again ("אור הנחל", 2026-12).
+// The customer's later word wins; the server must not re-apply the occurrence.
+export const MANUAL_SINCE_SQL = `SELECT 1 FROM commands
+  WHERE relay_id = ? AND source NOT IN ('schedule','system') AND status = 'acked' AND COALESCE(acked_at, requested_at) > ? LIMIT 1`;
+async function manualSince(relayId, occurrenceUtc) {
+  const rows = await query(MANUAL_SINCE_SQL, [relayId, new Date(occurrenceUtc).toISOString().slice(0, 19).replace('T', ' ')]);
+  return rows.length > 0;
+}
+
 async function existingRow(scheduleId, occurrenceUtc, action) {
   const [row] = await query(
     'SELECT * FROM schedule_executions WHERE schedule_id = ? AND occurrence_utc = ? AND action = ?',
@@ -267,6 +280,17 @@ export async function tick(now = new Date()) {
       continue;
     }
 
+    // The state differs, but the customer switched the channel by hand after
+    // the due time: the occurrence is settled (the unit ran it, they overrode
+    // it) — record it and leave their choice alone.
+    if (await manualSince(s.relay_id, occ.occurrenceUtc)) {
+      await insertOccurrenceRow({
+        scheduleId: s.id, occurrenceUtc: occ.occurrenceUtc, occurrenceLocal: occ.occurrenceLocal,
+        action: occ.action, executedBy: 'device', status: 'executed',
+      });
+      continue;
+    }
+
     const row = await insertOccurrenceRow({
       scheduleId: s.id, occurrenceUtc: occ.occurrenceUtc, occurrenceLocal: occ.occurrenceLocal,
       action: occ.action, executedBy: 'server_backup', status: 'pending',
@@ -312,6 +336,14 @@ async function retryFailed(schedules) {
         [row.id],
       );
       await query('UPDATE relays SET current_state = ?, state_updated_at = UTC_TIMESTAMP() WHERE id = ?', [row.action, s.relay_id]);
+      continue;
+    }
+    // A hand-made switch after the occurrence overrides it — stop retrying.
+    if (await manualSince(s.relay_id, row.occurrence_utc)) {
+      await query(
+        "UPDATE schedule_executions SET status = 'executed', executed_by = 'device' WHERE id = ? AND status = 'failed'",
+        [row.id],
+      );
       continue;
     }
     await fireBackupCommand(
@@ -640,6 +672,7 @@ let timer = null;
 let lastZmanimDay = null;
 let running = false;
 let lastCatchUpAt = 0;
+let cardcomSweeping = false;
 export function startScheduler() {
   if (timer) return;
   // Only the primary (production) commands devices: backups, retries, once-
@@ -692,11 +725,17 @@ export function startScheduler() {
         const { sweepCallRecordings } = await import('../services/callRecording.js');
         await sweepCallRecordings();
       } catch (e) { console.error('call recording sweep:', e); }
-      try {
-        // Card payments whose webhook never arrived: re-verify recent pending pages.
-        const { sweepPending } = await import('../services/cardcom.js');
-        await sweepPending();
-      } catch (e) { console.error('cardcom sweep:', e); }
+      // Card payments whose webhook never arrived: re-verify recent pages. NOT
+      // awaited — Cardcom being slow (20 s per call) must never hold the minute
+      // loop: a tick skipped by the overrun guard is a backup minute nobody
+      // revisits. One sweep at a time; it also caps its own run time.
+      if (!cardcomSweeping) {
+        cardcomSweeping = true;
+        import('../services/cardcom.js')
+          .then(({ sweepPending }) => sweepPending())
+          .catch((e) => console.error('cardcom sweep:', e))
+          .finally(() => { cardcomSweeping = false; });
+      }
       try {
         if (Date.now() - lastCatchUpAt >= CATCH_UP_EVERY_MIN * 60000) {
           lastCatchUpAt = Date.now();
