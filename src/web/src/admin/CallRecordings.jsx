@@ -74,7 +74,10 @@ export function CallRecordings({ user = null, lead = null, phones = null, card =
           <span className="text-xs text-muted shrink-0">
             {new Date(r.created_at).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' })}
           </span>
-          <RecordingPlayer id={r.id} />
+          {/* Play only an answered call of 2+ seconds; otherwise say why there is nothing to play. */}
+          {r.recording === 'playable' || r.recording === undefined
+            ? <RecordingPlayer id={r.id} />
+            : <span className="text-xs text-muted">{r.recording === 'pending' ? 'ההקלטה תופיע בסיום השיחה' : 'לא נענתה'}</span>}
         </div>
       ))}
     </div>

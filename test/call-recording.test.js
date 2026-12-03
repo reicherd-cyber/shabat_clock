@@ -94,3 +94,45 @@ test('pickEntry picks the closest of several matching calls', () => {
   ].join('\r\n'));
   assert.equal(pickEntry(rows, '0527694796', base).RecordPath, 'ivr2:/a.wav');
 });
+
+// ── which recordings get a play button (answered + at least 2 seconds) ───────
+test('entryOutcome / hmsToSecs: how the call ended, from the log entry', async () => {
+  const { entryOutcome, hmsToSecs } = await import('../src/services/callRecording.js');
+  assert.equal(hmsToSecs('0:0:11'), 11);
+  assert.equal(hmsToSecs('0:2:05'), 125);
+  assert.equal(hmsToSecs(''), null);
+  assert.deepEqual(entryOutcome({ BridgeCallDailStatus: 'ANSWER', BridgeCallAnswerTime: '0:0:9' }), { dial_status: 'ANSWER', answer_secs: 9 });
+  assert.deepEqual(entryOutcome({ BridgeCallDailStatus: 'BUSY' }), { dial_status: 'BUSY', answer_secs: null });
+});
+
+test('wavSeconds: length of the audio from the WAV header', async () => {
+  const { wavSeconds } = await import('../src/services/callRecording.js');
+  const wav = (secs, rate = 8000) => {
+    const data = Buffer.alloc(Math.round(secs * rate * 2));
+    const h = Buffer.alloc(44);
+    h.write('RIFF', 0); h.writeUInt32LE(36 + data.length, 4); h.write('WAVE', 8); h.write('fmt ', 12);
+    h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22); h.writeUInt32LE(rate, 24);
+    h.writeUInt32LE(rate * 2, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(data.length, 40);
+    return Buffer.concat([h, data]);
+  };
+  assert.equal(wavSeconds(wav(11)), 11);
+  assert.equal(wavSeconds(wav(1.5)), 1.5);
+  assert.equal(wavSeconds(Buffer.from('{"error":1}')), null);
+});
+
+test('recordingState: play only an answered call of 2+ seconds', async () => {
+  const { recordingState } = await import('../src/services/callRecording.js');
+  assert.equal(recordingState({ recording_path: '7.wav', dial_status: 'ANSWER', answer_secs: 11 }), 'playable');
+  assert.equal(recordingState({ recording_path: '7.wav', dial_status: 'ANSWER', answer_secs: 2 }), 'playable');
+  assert.equal(recordingState({ recording_path: '7.wav', dial_status: 'ANSWER', answer_secs: 1 }), 'unanswered', 'under 2 seconds');
+  assert.equal(recordingState({ recording_path: '7.wav', dial_status: 'BUSY', answer_secs: null }), 'unanswered');
+  assert.equal(recordingState({ recording_path: '7.wav', dial_status: 'NOANSWER', answer_secs: 0 }), 'unanswered');
+  assert.equal(recordingState({ recording_path: 'none', dial_status: 'BUSY', answer_secs: null }), 'unanswered');
+  // archived before the outcome was stored: the file's own length decides
+  assert.equal(recordingState({ recording_path: '4.wav', dial_status: null, answer_secs: null }, 11), 'playable');
+  assert.equal(recordingState({ recording_path: '4.wav', dial_status: null, answer_secs: null }, 1.2), 'unanswered');
+  assert.equal(recordingState({ recording_path: '4.wav', dial_status: null, answer_secs: null }, null), 'unanswered');
+  // not logged yet: wait a while, then give up
+  assert.equal(recordingState({ recording_path: null }, null, 60_000), 'pending');
+  assert.equal(recordingState({ recording_path: null }, null, 2 * 3600_000), 'unanswered');
+});

@@ -60,6 +60,49 @@ export function pickEntry(entries, phoneDigits, callLocalMs) {
   return best;
 }
 
+// "0:0:11" → 11. Null when the log has no such field.
+export function hmsToSecs(v) {
+  const m = /^(\d+):(\d+):(\d+)$/.exec(String(v || '').trim());
+  return m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : null;
+}
+
+// Pure: how the call ended, from its log entry — { dial_status, answer_secs }.
+// BridgeCallDailStatus (Yemot's spelling) is ANSWER / BUSY / NOANSWER…;
+// BridgeCallAnswerTime is how long the two sides were connected.
+export function entryOutcome(entry) {
+  const status = String(entry?.BridgeCallDailStatus || '').trim().toUpperCase().slice(0, 20) || null;
+  return { dial_status: status, answer_secs: hmsToSecs(entry?.BridgeCallAnswerTime) };
+}
+
+// Pure: seconds of audio in a WAV buffer (walks the RIFF chunks), or null.
+export function wavSeconds(buf) {
+  if (!buf || buf.length < 44 || buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') return null;
+  let byteRate = 0; let dataLen = null;
+  for (let off = 12; off + 8 <= buf.length;) {
+    const id = buf.toString('ascii', off, off + 4);
+    const size = buf.readUInt32LE(off + 4);
+    if (id === 'fmt ' && off + 20 <= buf.length) byteRate = buf.readUInt32LE(off + 16);
+    if (id === 'data') { dataLen = Math.min(size, buf.length - off - 8); break; }
+    off += 8 + size + (size % 2);
+  }
+  return byteRate > 0 && dataLen != null ? dataLen / byteRate : null;
+}
+
+// Pure: what the admin may do with a call's recording.
+//   'playable'   — answered, at least MIN_PLAY_SECS of talk, WAV archived
+//   'unanswered' — not answered, or too short to be a conversation
+//   'pending'    — the call has not been logged / archived yet
+export const MIN_PLAY_SECS = 2;
+const PENDING_MAX_MS = 30 * 60_000;
+export function recordingState({ recording_path, dial_status, answer_secs }, wavSecs = null, ageMs = 0) {
+  // Never logged by Yemot after half an hour = the call never connected.
+  if (recording_path == null) return ageMs > PENDING_MAX_MS ? 'unanswered' : 'pending';
+  if (recording_path === 'none') return 'unanswered';
+  if (dial_status && dial_status !== 'ANSWER') return 'unanswered';
+  const secs = answer_secs ?? wavSecs; // rows archived before the outcome was stored: measure the file
+  return secs != null && secs >= MIN_PLAY_SECS ? 'playable' : 'unanswered';
+}
+
 // Pure: the RecordPath of the best matching RECORDED call (what live playback needs).
 export function pickRecordPath(entries, phoneDigits, callLocalMs) {
   const e = pickEntry(entries.filter((x) => x.RecordPath), phoneDigits, callLocalMs);
@@ -151,15 +194,16 @@ export async function archiveCallRecording({ id, phone, at }) {
     if (!k) return 'pending';
     const entry = await findEntry(k, false);
     if (!entry) return 'pending'; // call not finished / not logged yet
+    const out = entryOutcome(entry);
     if (!entry.RecordPath) {
-      await query("UPDATE callbacks SET recording_path = 'none' WHERE id = ? AND recording_path IS NULL", [key]);
+      await query("UPDATE callbacks SET recording_path = 'none', dial_status = ?, answer_secs = ? WHERE id = ? AND recording_path IS NULL", [out.dial_status, out.answer_secs, key]);
       return 'none';
     }
     const buf = await downloadWav(entry.RecordPath);
     if (!buf) return 'pending'; // logged but WAV not ready yet
     mkdirSync(DIR, { recursive: true });
     writeFileSync(diskPath(key), buf);
-    await query('UPDATE callbacks SET recording_path = ? WHERE id = ?', [`${key}.wav`, key]);
+    await query('UPDATE callbacks SET recording_path = ?, dial_status = ?, answer_secs = ? WHERE id = ?', [`${key}.wav`, out.dial_status, out.answer_secs, key]);
     return 'saved';
   } finally {
     inflight.delete(key);

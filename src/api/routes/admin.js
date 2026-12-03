@@ -45,7 +45,7 @@ import { listPasskeys, registrationOptions, registerPasskey, deletePasskey, rpId
 import { listReplies, markRepliesSeen, insertReply, cleanReplyBody, notifyUserOfReply } from '../../services/supportThread.js';
 import { notifyWhatsappReply } from '../../whatsapp/bot.js';
 import { readVoicemail, fetchVoicemail } from '../../services/voicemail.js';
-import { fetchCallRecording, readCallRecording, archiveCallRecordingInBackground } from '../../services/callRecording.js';
+import { fetchCallRecording, readCallRecording, archiveCallRecordingInBackground, recordingState, wavSeconds } from '../../services/callRecording.js';
 import { sendEmail, sendBroadcast, broadcastRecipientCount, htmlToText, buildEmailHtml } from '../../services/email.js';
 import { saveEmailImage } from '../../services/emailImages.js';
 import { saveEmailAttachment, resolveAttachments } from '../../services/emailAttachments.js';
@@ -2289,12 +2289,20 @@ adminRouter.get('/contact/callbacks', async (req, res, next) => {
     }
     if (!where.length) return res.json({ callbacks: [] });
     const rows = await query(
-      `SELECT id, phone, status, created_at FROM callbacks
+      `SELECT id, phone, status, created_at, recording_path, dial_status, answer_secs FROM callbacks
          WHERE (${where.join(' OR ')}) AND status = 'ok'
          ORDER BY id DESC LIMIT 20`,
       args,
     );
-    res.json({ callbacks: rows });
+    // The play button is offered only for an answered call of 2+ seconds (the user,
+    // 2026-12-03): 'playable' | 'unanswered' | 'pending' — see recordingState().
+    res.json({
+      callbacks: rows.map((r) => {
+        const needsFile = r.recording_path && r.recording_path !== 'none' && r.answer_secs == null;
+        const wav = needsFile ? readCallRecording(r.id) : null;
+        return { id: r.id, phone: r.phone, status: r.status, created_at: r.created_at, recording: recordingState(r, wav ? wavSeconds(wav) : null, Date.now() - new Date(r.created_at).getTime()) };
+      }),
+    });
   } catch (e) { next(e); }
 });
 
