@@ -2246,7 +2246,10 @@ adminRouter.get('/contact', async (req, res, next) => {
 adminRouter.get('/contact/call-config', async (req, res, next) => {
   try {
     const softphoneUrl = String(await getSetting('callback.softphone_url', '')).trim();
-    res.json({ mode: softphoneUrl ? 'dialer' : callMode(), softphone_url: softphoneUrl || null });
+    // The admin's own number (admins.phone): the "ring my mobile" leg is filled with it,
+    // so nobody has to type their own phone into the dialog.
+    const [me] = await query('SELECT phone FROM admins WHERE id = ?', [req.auth.adminId]);
+    res.json({ mode: softphoneUrl ? 'dialer' : callMode(), softphone_url: softphoneUrl || null, my_phone: me?.phone || null });
   } catch (e) { next(e); }
 });
 

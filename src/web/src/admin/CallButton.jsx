@@ -69,7 +69,9 @@ export function CallButton({ phones, lead = null, user = null, onDone, variant, 
     // browser remembers its own last choice — the phone keeps "mobile", the desk "computer").
     const saved = localStorage.getItem('callbackVia');
     const via = cfg.mode === 'sip' ? (saved === 'sip' || saved === 'phone' ? saved : null) : 'phone';
-    setForm({ customer: list[0], agent: localStorage.getItem('callbackAgentPhone') || '', mode: cfg.mode, via });
+    // The number that rings for the admin: the one this browser used last, else the
+    // admin's own number from their account.
+    setForm({ customer: list[0], agent: localStorage.getItem('callbackAgentPhone') || cfg.my_phone || '', mode: cfg.mode, via });
   };
 
   const place = () => run(async () => {
@@ -142,7 +144,7 @@ export function CallButton({ phones, lead = null, user = null, onDone, variant, 
               <p className="text-sm text-muted">
                 {sip
                   ? <>המערכת תחייג ללקוח ותצלצל בתוכנת הטלפון שבמחשב — ענו שם כדי לדבר. התוכנה חייבת להיות פתוחה ומחוברת, אחרת לא יקרה כלום. הלקוח יראה את מספר זמנא על הצג.</>
-                  : <>המערכת תצלצל קודם <b>אצלך</b>, ואז תחייג ללקוח ותחבר ביניכם. הלקוח יראה את מספר זמנא על הצג.</>}
+                  : <>אותו חיוג מהמערכת, רק שהצד שלך מצלצל בנייד במקום בתוכנה שבמחשב: המערכת תצלצל קודם <b>אצלך</b>, ואז תחייג ללקוח ותחבר ביניכם. הלקוח יראה את מספר זמנא על הצג.</>}
                 {' '}החיוג עולה יחידות בימות המשיח.
               </p>
             )}
@@ -158,7 +160,7 @@ export function CallButton({ phones, lead = null, user = null, onDone, variant, 
             </label>
             {form.via === 'phone' && (
               <label className="block text-sm">
-                <span className="text-muted">המספר שיצלצל אצלך (הנציג):</span>
+                <span className="text-muted">הנייד שיצלצל אצלך:</span>
                 <Input className="mt-1" dir="ltr" placeholder="050…" value={form.agent} onChange={(e) => setForm({ ...form, agent: e.target.value })} />
               </label>
             )}
