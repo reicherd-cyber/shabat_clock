@@ -34,17 +34,20 @@ export function callMode() {
 // Place a bridge call. Returns the callbacks row summary with a final `status`
 // ('ok' | 'failed'); it does not throw on a telephony failure (the attempt is
 // recorded and the caller shows the outcome) — only on bad input.
-export async function bridgeCall({ customerPhone, agentPhone, leadId = null, userId = null, actor = null }) {
+// `via`: 'phone' rings the agent's mobile even when a softphone is configured — the
+// softphone lives in a browser tab on the desk, so from a phone there is nothing to
+// ring (2026-12-03: "pressed call back on my mobile and nothing happened").
+export async function bridgeCall({ customerPhone, agentPhone, via = null, leadId = null, userId = null, actor = null }) {
   const customer = normalizePhone(customerPhone);
   if (!customer || !isValidIsraeliPhone(customer)) throw errors.validation('מספר הלקוח אינו תקין', { phone: 'invalid' });
 
-  const sip = env.callbackSip.extension;
+  const sip = via === 'phone' ? '' : env.callbackSip.extension;
   const agent = normalizePhone(agentPhone);
   // In mobile mode an agent number is required; in SIP mode the softphone is the agent.
   if (!sip && (!agent || !isValidIsraeliPhone(agent))) throw errors.validation('יש להזין מספר נציג לחיוג', { agent_phone: 'invalid' });
 
   // Sandbox (database is a copy of production): never ring a real customer.
-  if (!phoneAllowed(customer)) throw errors.validation('סביבת בדיקות — חיוג רק למספרים שברשימת SANDBOX_PHONES', { phone: 'sandbox' });
+  if (!phoneAllowed(customer) || (!sip && !phoneAllowed(agent))) throw errors.validation('סביבת בדיקות — חיוג רק למספרים שברשימת SANDBOX_PHONES', { phone: 'sandbox' });
 
   const callerId = env.callbackCallerId || env.otpYemot.callerId || '';
   const token = yemotToken();

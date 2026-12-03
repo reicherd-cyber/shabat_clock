@@ -64,22 +64,30 @@ export function CallButton({ phones, lead = null, user = null, onDone, variant, 
       setForm({ customer: list[0], mode: 'dialer' }); // pick which number first
       return;
     }
-    setForm({ customer: list[0], agent: localStorage.getItem('callbackAgentPhone') || '', mode: cfg.mode });
+    // `via` = where the call rings for the admin. With a softphone configured both are
+    // possible, so the admin picks (nothing pre-selected the first time; afterwards this
+    // browser remembers its own last choice — the phone keeps "mobile", the desk "computer").
+    const saved = localStorage.getItem('callbackVia');
+    const via = cfg.mode === 'sip' ? (saved === 'sip' || saved === 'phone' ? saved : null) : 'phone';
+    setForm({ customer: list[0], agent: localStorage.getItem('callbackAgentPhone') || '', mode: cfg.mode, via });
   };
 
   const place = () => run(async () => {
-    if (form.mode !== 'sip') localStorage.setItem('callbackAgentPhone', form.agent.trim());
+    const viaPhone = form.via === 'phone';
+    if (viaPhone) localStorage.setItem('callbackAgentPhone', form.agent.trim());
+    if (form.mode === 'sip') localStorage.setItem('callbackVia', form.via);
     const r = await adminApi.post('/contact/callback', {
-      phone: form.customer, agent_phone: form.mode === 'sip' ? '' : form.agent, lead, user,
+      phone: form.customer, agent_phone: viaPhone ? form.agent : '', via: viaPhone ? 'phone' : undefined, lead, user,
     });
     if (r.status !== 'ok') { setError(new Error('החיוג לא יצא — ' + (r.detail || 'בדקו את הגדרות הקו'))); return; }
     setForm(null);
     onDone?.(r);
   });
 
-  const sip = form?.mode === 'sip';
+  const canChoose = form?.mode === 'sip'; // a softphone exists → the admin chooses per call
+  const sip = canChoose && form.via === 'sip';
   const dialer = form?.mode === 'dialer';
-  const bridgeReady = form && form.customer.trim().length >= 9 && (sip || form.agent?.trim().length >= 9);
+  const bridgeReady = form && form.customer.trim().length >= 9 && Boolean(form.via) && (sip || form.agent?.trim().length >= 9);
 
   return (
     <>
@@ -117,12 +125,27 @@ export function CallButton({ phones, lead = null, user = null, onDone, variant, 
         )}
         {form && !dialer && (
           <div className="space-y-3">
-            <p className="text-sm text-muted">
-              {sip
-                ? <>המערכת תחייג ללקוח ותצלצל בתוכנת הטלפון שבמחשב — ענו שם כדי לדבר. הלקוח יראה את מספר זמנא על הצג.</>
-                : <>המערכת תצלצל קודם <b>אצלך</b>, ואז תחייג ללקוח ותחבר ביניכם. הלקוח יראה את מספר זמנא על הצג.</>}
-              {' '}החיוג עולה יחידות בימות המשיח.
-            </p>
+            {canChoose && (
+              <div className="text-sm">
+                <span className="text-muted">איפה לצלצל אצלך?</span>
+                <div className="flex flex-wrap gap-2 mt-1">
+                  {[['sip', 'בתוכנת הטלפון במחשב'], ['phone', 'בנייד שלי']].map(([v, text]) => (
+                    <button key={v} type="button" aria-pressed={form.via === v} onClick={() => setForm({ ...form, via: v })}
+                      className={`rounded-full border px-3.5 py-1.5 text-sm cursor-pointer transition-colors ${form.via === v ? 'border-accent bg-accent text-white font-semibold' : 'border-line text-ink hover:bg-surface2'}`}>
+                      {text}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {form.via && (
+              <p className="text-sm text-muted">
+                {sip
+                  ? <>המערכת תחייג ללקוח ותצלצל בתוכנת הטלפון שבמחשב — ענו שם כדי לדבר. התוכנה חייבת להיות פתוחה ומחוברת, אחרת לא יקרה כלום. הלקוח יראה את מספר זמנא על הצג.</>
+                  : <>המערכת תצלצל קודם <b>אצלך</b>, ואז תחייג ללקוח ותחבר ביניכם. הלקוח יראה את מספר זמנא על הצג.</>}
+                {' '}החיוג עולה יחידות בימות המשיח.
+              </p>
+            )}
             <label className="block text-sm">
               <span className="text-muted">הלקוח:</span>
               {list.length > 1 ? (
@@ -133,7 +156,7 @@ export function CallButton({ phones, lead = null, user = null, onDone, variant, 
                 <Input className="mt-1" dir="ltr" value={form.customer} onChange={(e) => setForm({ ...form, customer: e.target.value })} />
               )}
             </label>
-            {!sip && (
+            {form.via === 'phone' && (
               <label className="block text-sm">
                 <span className="text-muted">המספר שיצלצל אצלך (הנציג):</span>
                 <Input className="mt-1" dir="ltr" placeholder="050…" value={form.agent} onChange={(e) => setForm({ ...form, agent: e.target.value })} />

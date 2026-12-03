@@ -2259,6 +2259,7 @@ adminRouter.post('/contact/callback', requireWrite, async (req, res, next) => {
     const r = await bridgeCall({
       customerPhone: req.body?.phone,
       agentPhone: req.body?.agent_phone,
+      via: req.body?.via === 'phone' ? 'phone' : null,
       leadId: req.body?.lead ? Number(req.body.lead) : null,
       userId: req.body?.user ? Number(req.body.user) : null,
       actor: adminActor(req),
