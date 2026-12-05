@@ -47,6 +47,13 @@ export function extractInbound(payload) {
         // A voice note (type audio, voice: true) or any audio: the media id the
         // bot downloads and transcribes (stt.js). Other media stays text-less.
         if (m.type === 'audio' && m.audio?.id) entry.media = { id: String(m.audio.id), mime: m.audio.mime_type || 'audio/ogg', voice: Boolean(m.audio.voice) };
+        // A photo: its caption is the text; the picture itself is read only for an
+        // admin (a device label → its MAC, whatsapp/vision.js).
+        if (m.type === 'image' && m.image?.id) {
+          entry.media = { id: String(m.image.id), mime: m.image.mime_type || 'image/jpeg', image: true };
+          const caption = String(m.image.caption ?? '').trim();
+          if (caption) entry.text = caption;
+        }
         out.push(entry);
       }
     }
@@ -63,6 +70,20 @@ export function confirmWord(text) {
   if (YES.has(t)) return 'yes';
   if (NO.has(t)) return 'no';
   return null;
+}
+
+// Every MAC in a piece of text, as the system keys it (12 hex, lower case), in order,
+// without repeats: "80:F3:DA:C7:DE:EC", "80-f3-…", "80F3DAC7DEEC", or the tail of an id
+// like "shellypro4pm-80f3dac7deec". A run of hex longer than 12 is not a MAC. Pure.
+export function macsIn(text) {
+  const out = [];
+  const add = (m) => { const v = m.toLowerCase().replace(/[^0-9a-f]/g, ''); if (v.length === 12 && !/^0{12}$/.test(v) && !out.includes(v)) out.push(v); };
+  const s = String(text ?? '');
+  // Pairs joined by ONE separator throughout; never glued to a letter or digit on either
+  // side ("MAC:80:F3:…" must not read as "AC:80:F3:…"), never the start of a longer code.
+  for (const m of s.matchAll(/(?<![0-9A-Za-z])(?<!(?<![0-9A-Za-z])[0-9A-Fa-f]{2}[:\-.])[0-9A-Fa-f]{2}([:\-.])(?:[0-9A-Fa-f]{2}\1){4}[0-9A-Fa-f]{2}(?!\1?[0-9A-Za-z])/g)) add(m[0]);
+  for (const m of s.matchAll(/(?<![0-9A-Za-z])[0-9A-Fa-f]{12}(?![0-9A-Za-z])/g)) add(m[0]);
+  return out;
 }
 
 // Greetings / help requests get the capabilities message instead of a model call.

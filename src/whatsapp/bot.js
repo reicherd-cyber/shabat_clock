@@ -35,13 +35,14 @@ import { getText, getSetting } from '../services/settings.js';
 import { getSession, saveSession, resetSession } from './session.js';
 import { sendText, sendButtons, markRead, downloadMedia } from './client.js';
 import { transcribeVoice, sttEnabled } from './stt.js';
+import { readMacFromImage, IMAGE_MAX_BYTES } from './vision.js';
 import { serialByKey } from './queue.js';
 import { adminByPhone, adminTrigger } from '../services/adminAssistant.js';
 import { secondFactorKind, issueAdminEmailCode, verifyAdminCode, makeAdminLink, adminLinkMatches } from '../services/adminSecondFactor.js';
 import { hasPasskey } from '../services/passkeys.js';
 import { createHash } from 'node:crypto';
 import { recordFailure } from '../services/authFailures.js';
-import { secretaryTurn, executeProposals, isConfirmation, SECRETARY_HELP } from '../services/secretary.js';
+import { secretaryTurn, executeProposals, isConfirmation, SECRETARY_HELP, logUsage as logSecretaryUsage } from '../services/secretary.js';
 import { userSecretaryTurn } from '../services/userSecretary.js';
 import { env } from '../config/env.js';
 import { confirmWord, isGreeting, isStatusRequest, looksLikeQuestion, isBareDigit, strayConfirmWord } from './parse.js';
@@ -483,7 +484,7 @@ async function handleInboundNow(msg) {
   markRead(msg.waId);
   let voiceFailed = false;
   let voiceTooLong = false;
-  if (msg.text == null && msg.media && sttEnabled() && (user || admin)) {
+  if (msg.text == null && msg.media && !msg.media.image && sttEnabled() && (user || admin)) {
     try {
       const media = await downloadMedia(msg.media.id, { maxBytes: env.stt.maxBytes });
       const transcript = await transcribeVoice({ buffer: media.buffer, mime: media.mime, language: user?.language || null });
@@ -495,6 +496,27 @@ async function handleInboundNow(msg) {
       console.error(`[whatsapp] voice note from ${phone} not transcribed:`, e.message);
       if (e.code === 'MEDIA_TOO_LARGE') voiceTooLong = true; else voiceFailed = true;
     }
+  }
+
+  // A photo from an ADMIN: the device label is read for its MAC (one paid call) and
+  // the result joins the caption as text, so the secretary handles it like a typed
+  // MAC — read back and confirmed before anything is registered. A customer's photo
+  // is not read: its caption, if any, is handled as text.
+  if (msg.media?.image && admin) {
+    let note;
+    try {
+      const media = await downloadMedia(msg.media.id, { maxBytes: IMAGE_MAX_BYTES });
+      const read = await readMacFromImage({ buffer: media.buffer, mime: media.mime || msg.media.mime });
+      logSecretaryUsage({ admin: { ...admin, phone }, source: 'whatsapp-image', text: '[image]', model: read.model, usage: read.usage });
+      note = read.macs.length === 1 ? `[צורפה תמונה. MAC שנקרא מהתמונה: ${read.macs[0].toUpperCase()}]`
+        : read.macs.length > 1 ? `[צורפה תמונה. נקראו ממנה כמה כתובות MAC: ${read.macs.map((m) => m.toUpperCase()).join(', ')}]`
+          : '[צורפה תמונה, אבל לא נמצאה בה כתובת MAC קריאה]';
+    } catch (e) {
+      console.error(`[whatsapp] image from ${phone} not read:`, e.message);
+      note = '[צורפה תמונה, אבל לא הצלחתי לקרוא אותה]';
+    }
+    msg = { ...msg, text: [msg.text, note].filter(Boolean).join('\n') };
+    await query('UPDATE whatsapp_messages SET body = ? WHERE wa_message_id = ? AND direction = ?', [`📷 ${msg.text}`, msg.waId, 'in']).catch(() => {});
   }
 
   try {

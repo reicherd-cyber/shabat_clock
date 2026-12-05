@@ -152,3 +152,27 @@ test('a voice note is claimed (recordInbound) before it is downloaded or transcr
   const download = src.indexOf('await downloadMedia(msg.media.id');
   assert.ok(claim > 0 && download > 0 && claim < download, 'recordInbound must come before downloadMedia');
 });
+
+test('macsIn: every way a MAC is printed; nothing that is not exactly 12 hex', async () => {
+  const { macsIn } = await import('../src/whatsapp/parse.js');
+  assert.deepEqual(macsIn('{"codes": ["80:F3:DA:C7:DE:EC"]}'), ['80f3dac7deec']);
+  assert.deepEqual(macsIn('MAC 80-F3-DA-C7-DE-EC and id shellypro4pm-80f3dac7deec'), ['80f3dac7deec']); // same unit twice → once
+  assert.deepEqual(macsIn('80F3DAC7DEEC, 80F3DAC8DCA8'), ['80f3dac7deec', '80f3dac8dca8']);
+  assert.deepEqual(macsIn('{"codes": []}'), []);
+  assert.deepEqual(macsIn('serial 80F3DAC7DEEC12 / 80F3DAC7DEE'), []); // 14 and 11 characters
+  assert.deepEqual(macsIn('00:00:00:00:00:00'), []);
+  assert.deepEqual(macsIn('MAC:80:F3:DA:C7:DE:EC'), ['80f3dac7deec']); // not "AC:80:F3:…"
+  assert.deepEqual(macsIn('MAC 80-F3-DA-C7-DE-EC'), ['80f3dac7deec']);
+  assert.deepEqual(macsIn('EUI 80:F3:DA:C7:DE:EC:12:34'), []); // 8 pairs is not a MAC
+  assert.deepEqual(macsIn(null), []);
+});
+
+test('extractInbound: a photo carries its media id, and its caption as the text', () => {
+  const payload = (image) => ({ object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'messages', value: { messages: [{ id: 'wamid.P', from: '972501234567', type: 'image', image }] } }] }] });
+  const [withCaption] = extractInbound(payload({ id: 'M1', mime_type: 'image/jpeg', caption: ' תשייך ליוסי לוי ' }));
+  assert.deepEqual(withCaption.media, { id: 'M1', mime: 'image/jpeg', image: true });
+  assert.equal(withCaption.text, 'תשייך ליוסי לוי');
+  const [bare] = extractInbound(payload({ id: 'M2', mime_type: 'image/jpeg' }));
+  assert.equal(bare.text, null);
+  assert.equal(bare.media.image, true);
+});
