@@ -1,26 +1,44 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
-import { Card, Button, SectionHead, ErrorNote, Modal, useAsync } from '../ui.jsx';
-import { Minus, Plus, CreditCard, Headset, FileText } from 'lucide-react';
+import { Card, Button, Input, Select, SectionHead, ErrorNote, Modal, useAsync } from '../ui.jsx';
+import { IL_CITIES } from '../cities.js';
+import { Plus, Trash2, CreditCard, Headset, FileText } from 'lucide-react';
 
-// הזמנות — the customer orders from the catalog and chooses how to pay:
-//  · כרטיס אשראי → our pay page → Cardcom's secure page, where the number of
-//    payments (up to max_payments) is picked;
-//  · מול נציג זימנא → the order waits and the office calls to settle it.
-// The server prices the order; this page only names items and quantities.
-// Nothing is pre-selected: no item, no payment method (memory: no default values).
+// הזמנות — the customer orders devices and chooses how to pay:
+//  1. המכשירים: one row per device type — a select from the catalog + a quantity —
+//     and "הוסף מכשיר" for another row;
+//  2. פרטים לחשבונית ולמשלוח: invoice name, ID / company number, phone, email, address;
+//  3. אופן התשלום: כרטיס אשראי (our pay page → Cardcom's secure page, where the
+//     number of payments up to max_payments is picked) or מול נציג זימנא (the order
+//     waits and the office calls to settle it).
+// The server prices and validates; this page only names items, quantities and details.
+// No device, quantity or payment method is pre-selected (memory: no default values);
+// the details are offered back only from what the customer typed on their last order.
 const ils = (n) => `₪${Number(n || 0).toLocaleString('he-IL')}`;
 const fmtD = (d) => (d ? new Date(d).toLocaleDateString('he-IL', { day: 'numeric', month: 'numeric', year: '2-digit' }) : '');
-const MAX_QTY = 20;
+const QTYS = Array.from({ length: 10 }, (_, i) => i + 1);
+const EMPTY_BILLING = { name: '', tax_id: '', phone: '', email: '', city: '', street: '', house: '', apt: '', notes: '' };
 
-function Stepper({ value, onChange, label }) {
-  const btn = 'w-9 h-9 grid place-items-center rounded-[10px] border border-line bg-surface cursor-pointer hover:border-accent disabled:opacity-40 disabled:cursor-default';
+// Mirrors services/orderBilling.js — the server decides; this only points at the field early.
+function billingProblems(b) {
+  const p = {};
+  if (b.name.trim().length < 2) p.name = 'נא למלא שם מלא';
+  if (b.tax_id.trim() && !/^\d{8,9}$/.test(b.tax_id.replace(/\D/g, ''))) p.tax_id = '9 ספרות';
+  if (!/^0\d{8,9}$/.test(b.phone.replace(/[\s-]/g, ''))) p.phone = 'נא למלא מספר טלפון תקין';
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(b.email.trim())) p.email = 'נא למלא כתובת אימייל תקינה';
+  if (b.city.trim().length < 2) p.city = 'נא למלא עיר';
+  if (b.street.trim().length < 2) p.street = 'נא למלא רחוב';
+  if (!b.house.trim()) p.house = 'נא למלא מספר בית';
+  return p;
+}
+
+function Field({ label, optional, problem, className = '', children }) {
   return (
-    <span className="inline-flex items-center gap-1.5 shrink-0" dir="ltr">
-      <button type="button" className={btn} disabled={value <= 0} onClick={() => onChange(value - 1)} aria-label={`פחות — ${label}`}><Minus size={15} /></button>
-      <span className="w-6 text-center font-bold tabular-nums" aria-live="polite">{value}</span>
-      <button type="button" className={btn} disabled={value >= MAX_QTY} onClick={() => onChange(value + 1)} aria-label={`עוד — ${label}`}><Plus size={15} /></button>
-    </span>
+    <label className={`block min-w-0 ${className}`}>
+      <span className="block text-sm font-medium mb-1">{label}{optional && <span className="text-muted font-normal"> (לא חובה)</span>}</span>
+      {children}
+      {problem && <span className="block text-off text-xs mt-1">{problem}</span>}
+    </label>
   );
 }
 
@@ -72,26 +90,48 @@ function OrderRow({ o, first, card, onPay, busy }) {
 
 export default function Order() {
   const [data, setData] = useState(null);
-  const [qty, setQty] = useState({}); // catalog key → quantity
+  const nextId = useRef(1);
+  const newRow = () => ({ id: nextId.current++, key: '', qty: '' });
+  const [rows, setRows] = useState(() => [newRow()]); // one device type per row
+  const [billing, setBilling] = useState(EMPTY_BILLING);
+  const [remembered, setRemembered] = useState(false); // details came from the last order
   const [pay, setPay] = useState(''); // '' | 'card' | 'rep'
+  const [tried, setTried] = useState(false); // "continue" pressed → show what is missing
   const [confirm, setConfirm] = useState(false);
   const [placed, setPlaced] = useState(null); // order id just placed for a representative
   const { busy, error, run } = useAsync();
 
-  const load = () => run(async () => setData(await api.get("/orders"))).catch(() => {});
-  useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    run(async () => {
+      const d = await api.get('/orders');
+      setData(d);
+      if (d.last_billing) { setBilling({ ...EMPTY_BILLING, ...d.last_billing, notes: '' }); setRemembered(true); }
+    }).catch(() => {});
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const catalog = data?.catalog || [];
-  const lines = catalog.filter((i) => qty[i.key] > 0).map((i) => ({ ...i, qty: qty[i.key], total: i.price * qty[i.key] }));
+  const byKey = new Map(catalog.map((i) => [i.key, i]));
+  const setRow = (id, patch) => { setPlaced(null); setRows((rs) => rs.map((r) => (r.id === id ? { ...r, ...patch } : r))); };
+  const lines = rows.filter((r) => byKey.has(r.key) && Number(r.qty) > 0)
+    .map((r) => ({ ...byKey.get(r.key), qty: Number(r.qty), total: byKey.get(r.key).price * Number(r.qty) }));
   const total = lines.reduce((a, l) => a + l.total, 0);
-  const ready = lines.length > 0 && pay !== '';
+  const rowsDone = rows.length > 0 && lines.length === rows.length; // every row has a device and a quantity
+  const problems = billingProblems(billing);
+  const bad = (k) => (tried ? problems[k] : undefined);
+  const setB = (k) => (e) => setBilling((b) => ({ ...b, [k]: e.target.value }));
 
+  const proceed = () => {
+    setTried(true);
+    if (rowsDone && pay && !Object.keys(problems).length) setConfirm(true);
+  };
   const submit = () => run(async () => {
-    const r = await api.post('/orders', { items: lines.map((l) => ({ key: l.key, qty: l.qty })), pay });
+    const r = await api.post('/orders', { items: lines.map((l) => ({ key: l.key, qty: l.qty })), pay, billing });
     setConfirm(false);
     if (r.pay_path) { window.location.assign(r.pay_path); return; }
-    setPlaced(r.id); setQty({}); setPay('');
+    setPlaced(r.id); setRows([newRow()]); setPay(''); setTried(false);
+    setBilling((b) => ({ ...b, notes: '' })); setRemembered(false);
     setData(await api.get('/orders'));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   }).catch(() => {});
   const payExisting = (o) => run(async () => {
     const r = await api.post(`/orders/${o.id}/pay`, {});
@@ -111,23 +151,80 @@ export default function Order() {
 
       {data && (
         <>
-          <Card flush>
-            {catalog.map((i, idx) => (
-              <div key={i.key} className={`flex items-center gap-3 px-5 py-3 text-sm ${idx === 0 ? '' : 'border-t border-line'}`}>
-                <span className="min-w-0 flex-1">
-                  <span className="block font-medium">{i.label}</span>
-                  <span className="block text-muted" dir="ltr" style={{ textAlign: 'right' }}>{ils(i.price)}</span>
-                </span>
-                <Stepper value={qty[i.key] || 0} label={i.label} onChange={(n) => { setPlaced(null); setQty((q) => ({ ...q, [i.key]: n })); }} />
-              </div>
-            ))}
-            <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-t border-line bg-surface2 font-bold">
-              <span>סה״כ כולל מע״מ</span>
-              <span dir="ltr">{ils(total)}</span>
+          <h3 className="font-bold mb-2">1. המכשירים</h3>
+          <Card className="space-y-3">
+            {rows.map((r, idx) => {
+              const item = byKey.get(r.key);
+              const taken = new Set(rows.filter((x) => x.id !== r.id).map((x) => x.key));
+              return (
+                <div key={r.id} className={`flex flex-wrap items-center gap-2 ${idx === 0 ? '' : 'pt-3 border-t border-line'}`}>
+                  <Select className="flex-1 min-w-0 basis-full sm:basis-0 text-sm" value={r.key} aria-label="סוג המכשיר"
+                    onChange={(e) => setRow(r.id, { key: e.target.value })}>
+                    <option value="" disabled>בחרו מכשיר…</option>
+                    {catalog.map((i) => <option key={i.key} value={i.key} disabled={taken.has(i.key)}>{i.label.replace(/^שעון שבת חכם — /, '')} — {ils(i.price)}</option>)}
+                  </Select>
+                  <Select className="w-24 text-sm" value={r.qty} aria-label="כמות" onChange={(e) => setRow(r.id, { qty: e.target.value })}>
+                    <option value="" disabled>כמות</option>
+                    {QTYS.map((n) => <option key={n} value={n}>{n}</option>)}
+                  </Select>
+                  <span className="ms-auto font-medium whitespace-nowrap" dir="ltr">{item && r.qty ? ils(item.price * Number(r.qty)) : ''}</span>
+                  {rows.length > 1 && (
+                    <button type="button" className="w-9 h-9 grid place-items-center rounded-[10px] text-muted hover:text-off cursor-pointer shrink-0"
+                      aria-label="הסרת השורה" title="הסרת השורה" onClick={() => { setPlaced(null); setRows((rs) => rs.filter((x) => x.id !== r.id)); }}>
+                      <Trash2 size={16} />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+            {tried && !rowsDone && <p className="text-off text-xs">נא לבחור מכשיר וכמות בכל שורה.</p>}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-line">
+              <Button variant="ghost" disabled={rows.length >= catalog.length} onClick={() => setRows((rs) => [...rs, newRow()])}>
+                <span className="inline-flex items-center gap-1"><Plus size={15} />הוסף מכשיר</span>
+              </Button>
+              <span className="font-bold">סה״כ כולל מע״מ <span dir="ltr" className="ms-2">{ils(total)}</span></span>
             </div>
           </Card>
 
-          <h3 className="font-bold mt-6 mb-2">איך תרצו לשלם?</h3>
+          <h3 className="font-bold mt-6 mb-2">2. פרטים לחשבונית ולמשלוח</h3>
+          <Card>
+            {remembered && <p className="text-xs text-muted mb-3">מילאנו את הפרטים מההזמנה הקודמת שלכם — אפשר לשנות.</p>}
+            <div className="grid gap-3 md:grid-cols-2">
+              <Field label="שם מלא לחשבונית" problem={bad('name')}>
+                <Input value={billing.name} onChange={setB('name')} maxLength={50} autoComplete="name" />
+              </Field>
+              <Field label="ת.ז. / ח.פ." optional problem={bad('tax_id')}>
+                <Input value={billing.tax_id} onChange={setB('tax_id')} maxLength={10} inputMode="numeric" dir="ltr" />
+              </Field>
+              <Field label="טלפון" problem={bad('phone')}>
+                <Input value={billing.phone} onChange={setB('phone')} maxLength={12} type="tel" inputMode="tel" dir="ltr" autoComplete="tel" />
+              </Field>
+              <Field label="אימייל (לשם תישלח החשבונית)" problem={bad('email')}>
+                <Input value={billing.email} onChange={setB('email')} maxLength={100} type="email" dir="ltr" autoComplete="email" />
+              </Field>
+              <Field label="עיר" problem={bad('city')}>
+                <Input value={billing.city} onChange={setB('city')} maxLength={50} list={billing.city ? 'order-cities' : undefined} autoComplete="address-level2" />
+                <datalist id="order-cities">{IL_CITIES.map((c) => <option key={c} value={c} />)}</datalist>
+              </Field>
+              <Field label="רחוב" problem={bad('street')}>
+                <Input value={billing.street} onChange={setB('street')} maxLength={40} autoComplete="address-line1" />
+              </Field>
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="מספר בית" problem={bad('house')}>
+                  <Input value={billing.house} onChange={setB('house')} maxLength={10} />
+                </Field>
+                <Field label="דירה" optional>
+                  <Input value={billing.apt} onChange={setB('apt')} maxLength={10} />
+                </Field>
+              </div>
+              <Field label="הערות להזמנה" optional className="md:col-span-2">
+                <textarea className="border border-line rounded-[10px] px-3 py-2.5 bg-surface w-full focus:outline-none focus:border-accent" rows={2}
+                  maxLength={500} value={billing.notes} onChange={setB('notes')} placeholder="קומה, שעות נוחות, כתובת אחרת להתקנה…" />
+              </Field>
+            </div>
+          </Card>
+
+          <h3 className="font-bold mt-6 mb-2">3. איך תרצו לשלם?</h3>
           <div className="grid gap-2.5 md:grid-cols-2">
             <PayChoice checked={pay === 'card'} onPick={() => setPay('card')} Icon={CreditCard} title="כרטיס אשראי" disabled={!data.card}>
               {data.card
@@ -138,8 +235,10 @@ export default function Order() {
               ההזמנה נרשמת עכשיו, ונציג יצור איתכם קשר להסדרת התשלום.
             </PayChoice>
           </div>
-          <Button className="w-full md:w-auto mt-4" disabled={!ready || busy} onClick={() => setConfirm(true)}>המשך להזמנה</Button>
-          {!ready && <p className="text-xs text-muted mt-1.5">בחרו לפחות פריט אחד ואופן תשלום.</p>}
+          {tried && !pay && <p className="text-off text-xs mt-1.5">נא לבחור אופן תשלום.</p>}
+          <Button className="w-full md:w-auto mt-4" disabled={busy || !lines.length} onClick={proceed}>המשך להזמנה</Button>
+          {!lines.length && <p className="text-xs text-muted mt-1.5">בחרו מכשיר וכמות כדי להמשיך.</p>}
+          {tried && lines.length > 0 && Object.keys(problems).length > 0 && <p className="text-off text-xs mt-1.5">חסרים פרטים בטופס — ראו את השדות המסומנים למעלה.</p>}
 
           {data.orders.length > 0 && (
             <>
@@ -162,6 +261,11 @@ export default function Order() {
           ))}
         </ul>
         <p className="flex justify-between font-bold mt-3"><span>סה״כ כולל מע״מ</span><span dir="ltr">{ils(total)}</span></p>
+        <div className="text-sm mt-3 space-y-0.5 break-words">
+          <div><span className="text-muted">לחשבונית: </span>{billing.name}{billing.tax_id ? ` · ${billing.tax_id}` : ''}</div>
+          <div><span className="text-muted">קשר: </span><span dir="ltr">{billing.phone}</span> · <span dir="ltr">{billing.email}</span></div>
+          <div><span className="text-muted">כתובת: </span>{billing.street} {billing.house}{billing.apt ? `, דירה ${billing.apt}` : ''}, {billing.city}</div>
+        </div>
         <p className="text-sm mt-3">
           {pay === 'card'
             ? 'ההזמנה תירשם ותועברו לדף התשלום המאובטח. מספר התשלומים נבחר שם.'

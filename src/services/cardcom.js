@@ -16,6 +16,7 @@ import { query, withTransaction } from '../db/pool.js';
 import { errors } from '../config/errors.js';
 import { localParts } from './time.js';
 import { getSetting } from './settings.js';
+import { invoiceParty, parseBilling } from './orderBilling.js';
 
 const API = 'https://secure.cardcom.solutions/api/v11/';
 // GetLpResult codes that mean "the customer has not finished yet" (not a failure).
@@ -72,10 +73,11 @@ export function productsFor(order, amount) {
 // The invoice header from the customer card.
 export function documentFor(lead, products) {
   const email = String(lead.email || '').trim();
-  const doc = { DocumentTypeToCreate: DOC_TYPE, Name: String(lead.name || 'לקוח').slice(0, 100), Products: products, IsSendByEmail: Boolean(email) };
+  const doc = { DocumentTypeToCreate: DOC_TYPE, Name: String(lead.name || 'לקוח').slice(0, 50), Products: products, IsSendByEmail: Boolean(email) };
   if (email) doc.Email = email;
   if (lead.tax_id) doc.TaxId = String(lead.tax_id).replace(/\D/g, '').slice(0, 9);
-  if (lead.city) doc.City = String(lead.city).slice(0, 60);
+  if (lead.city) doc.City = String(lead.city).slice(0, 50);
+  if (lead.address) doc.AddressLine1 = String(lead.address).slice(0, 50);
   const mobile = String(lead.phone || '').split(',')[0].replace(/[^\d+]/g, '');
   if (mobile) doc.Mobile = mobile.slice(0, 15);
   return doc;
@@ -145,7 +147,7 @@ export async function cardcomStatus() {
 
 // ── orders ────────────────────────────────────────────────────────────────────
 
-const ORDER_SQL = `SELECT o.id, o.lead_id, o.description, o.amount, o.status, o.items, o.pay_token,
+const ORDER_SQL = `SELECT o.id, o.lead_id, o.description, o.amount, o.status, o.items, o.pay_token, o.billing,
     COALESCE((SELECT SUM(p.amount) FROM crm_payments p WHERE p.order_id = o.id AND p.deleted_at IS NULL), 0) AS paid
   FROM crm_orders o WHERE o.deleted_at IS NULL AND `;
 const LEAD_SQL = 'SELECT id, name, phone, email, city, tax_id, user_id FROM crm_leads WHERE id = ?';
@@ -153,7 +155,9 @@ const LEAD_SQL = 'SELECT id, name, phone, email, city, tax_id, user_id FROM crm_
 export async function orderWithLead(where, param) {
   const [order] = await query(`${ORDER_SQL}${where}`, [param]);
   if (!order) return null;
-  const [lead] = await query(LEAD_SQL, [order.lead_id]);
+  const [card] = await query(LEAD_SQL, [order.lead_id]);
+  // A customer's own order carries the details its invoice is issued to.
+  const lead = invoiceParty(card, parseBilling(order.billing));
   return { order, lead, due: round2(Number(order.amount) - Number(order.paid)) };
 }
 

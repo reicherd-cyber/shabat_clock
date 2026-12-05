@@ -23,6 +23,7 @@ import { listReplies, markRepliesSeen, insertReply, cleanReplyBody } from '../..
 import { getSetting } from '../../services/settings.js';
 import { buildCatalog, priceOrder } from '../../services/catalog.js';
 import { createOrder, leadForUser } from '../../services/crm.js';
+import { cleanBilling, parseBilling, addressLine } from '../../services/orderBilling.js';
 import { cardcomStatus, ensurePayToken, maxPayments } from '../../services/cardcom.js';
 
 export const userRouter = Router();
@@ -752,7 +753,7 @@ const round2 = (n) => Math.round(Number(n) * 100) / 100;
 
 async function myOrders(userId) {
   const rows = await query(
-    `SELECT o.id, o.description, o.items, o.amount, o.status, o.pay_pref, o.created_at,
+    `SELECT o.id, o.description, o.items, o.amount, o.status, o.pay_pref, o.billing, o.created_at,
             COALESCE((SELECT SUM(p.amount) FROM crm_payments p WHERE p.order_id = o.id AND p.deleted_at IS NULL), 0) AS paid
        FROM crm_orders o JOIN crm_leads l ON l.id = o.lead_id
       WHERE l.user_id = ? AND l.deleted_at IS NULL AND o.deleted_at IS NULL
@@ -768,7 +769,7 @@ async function myOrders(userId) {
     try { items = r.items ? JSON.parse(r.items) : null; } catch { items = null; }
     const amount = Number(r.amount); const paid = Number(r.paid);
     return {
-      id: r.id, description: r.description, status: r.status, pay_pref: r.pay_pref, created_at: r.created_at,
+      id: r.id, description: r.description, status: r.status, pay_pref: r.pay_pref, created_at: r.created_at, billing: parseBilling(r.billing),
       items: Array.isArray(items) ? items.map((i) => ({ label: i.label, qty: i.qty, total: i.total })) : null,
       amount, paid, due: Math.max(0, round2(amount - paid)),
       invoices: docs.filter((d) => d.order_id === r.id).map((d) => ({ number: d.doc_number, url: d.doc_url })),
@@ -779,9 +780,12 @@ async function myOrders(userId) {
 userRouter.get('/orders', async (req, res, next) => {
   try {
     const card = await cardcomStatus();
+    const orders = await myOrders(req.auth.userId);
     res.json({
       catalog: buildCatalog(await getSetting('menu.info.price_table', '')).map((i) => ({ key: i.key, channels: i.channels, install: i.install, label: i.label, price: i.price })),
-      orders: await myOrders(req.auth.userId),
+      orders: orders.map(({ billing, ...o }) => o),
+      // What the customer typed on their last order — offered back so they need not retype it.
+      last_billing: orders.find((o) => o.billing)?.billing || null,
       card: card.configured,
       max_payments: await maxPayments(),
     });
@@ -794,12 +798,19 @@ userRouter.post('/orders', orderLimiter, async (req, res, next) => {
     if (!['card', 'rep'].includes(pay)) throw errors.validation('בחרו איך לשלם', { pay: 'card|rep' });
     const priced = priceOrder(buildCatalog(await getSetting('menu.info.price_table', '')), req.body?.items);
     if (!priced.items.length) throw errors.validation('בחרו לפחות פריט אחד', { items: 'required' });
+    const { billing, fields } = cleanBilling(req.body?.billing);
+    if (fields) throw errors.validation(`חסר או לא תקין: ${Object.values(fields).join(', ')}`, fields);
     if (pay === 'card' && !(await cardcomStatus()).configured) throw errors.validation('תשלום בכרטיס אינו זמין כרגע — אפשר להזמין ולשלם מול נציג');
     const open = (await myOrders(req.auth.userId)).filter((o) => o.status === 'open' && o.due > 0).length;
     if (open >= MAX_UNPAID_ORDERS) throw errors.validation('יש כבר כמה הזמנות פתוחות שלא שולמו. אפשר לשלם אותן, או לפנות אלינו כדי לבטל.');
     const actor = actorStr(actorOf(req));
     const lead = await leadForUser(req.auth.userId, actor);
-    const r = await createOrder({ leadId: lead.id, description: priced.description, amount: priced.amount, items: priced.items, payPref: pay, actor });
+    const r = await createOrder({ leadId: lead.id, description: priced.description, amount: priced.amount, items: priced.items, payPref: pay, billing, notes: billing.notes || null, actor });
+    // The sales card learns what it did not know yet (never overwrites what the office wrote).
+    await query(
+      `UPDATE crm_leads SET city = COALESCE(NULLIF(city, ''), ?), email = COALESCE(NULLIF(email, ''), ?), tax_id = COALESCE(NULLIF(tax_id, ''), ?),
+              phone = COALESCE(NULLIF(phone, ''), ?) WHERE id = ?`,
+      [billing.city, billing.email, billing.tax_id || null, billing.phone, lead.id]);
     await act(req, 'create', 'crm_order', r.id, { after: { description: r.description, amount: r.amount, pay_pref: pay } });
     const token = pay === 'card' ? await ensurePayToken(r.id) : null;
     // The office hears about every customer order at once: a 'rep' order is waiting
@@ -807,6 +818,7 @@ userRouter.post('/orders', orderLimiter, async (req, res, next) => {
     import('../../monitor/health.js')
       .then((m) => m.alertAdmins(`order_new:${r.id}`, `הזמנה חדשה מלקוח — ${lead.name}`,
         `${lead.name} הזמין/ה דרך האתר: ${r.description} — ₪${r.amount} כולל מע״מ (הזמנה ${r.id}).\n`
+        + `לחשבונית: ${billing.name}${billing.tax_id ? ` (ת.ז./ח.פ. ${billing.tax_id})` : ''} · ${billing.phone} · ${billing.email}\nכתובת: ${addressLine(billing)}, ${billing.city}${billing.notes ? `\nהערות: ${billing.notes}` : ''}\n`
         + (pay === 'rep' ? 'אופן התשלום שנבחר: מול נציג זימנא — יש ליצור קשר עם הלקוח להסדרת התשלום.' : 'אופן התשלום שנבחר: כרטיס אשראי בדף התשלום. אם ההזמנה נשארת לא משולמת — כדאי ליצור קשר.')))
       .catch((e) => console.error('[orders] alert:', e.message));
     res.status(201).json({ id: r.id, pay_path: token ? `/pay/${token}` : null });

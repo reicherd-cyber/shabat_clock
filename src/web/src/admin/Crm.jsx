@@ -92,6 +92,8 @@ export function Crm() {
   const orderTotal = catalog.reduce((a, i) => a + i.price * qtyOf(i.key), 0);
   const newOrderForm = () => ({ qty: {}, notes: '' });
   const parseItems = (o) => { try { return o.items ? JSON.parse(o.items) : null; } catch { return null; } };
+  // What the customer typed when ordering from their own panel (null on an office order).
+  const orderBilling = (o) => { try { return o.billing ? JSON.parse(o.billing) : null; } catch { return null; } };
 
   // Existing customer → find or open their sales card, then straight to a new order.
   const startOrderForUser = () => run(async () => {
@@ -320,6 +322,14 @@ export function Crm() {
                         {Object.entries(ORDER_STATUS).map(([k, n]) => <option key={k} value={k}>{n}</option>)}
                       </Select>
                     </div>
+                    {orderBilling(o) && (
+                      <div className="text-[13px] bg-surface2 rounded-[8px] px-2.5 py-1.5 space-y-0.5">
+                        <div><span className="text-muted">לחשבונית: </span>{orderBilling(o).name}{orderBilling(o).tax_id ? ` · ת.ז./ח.פ. ${orderBilling(o).tax_id}` : ''}</div>
+                        <div><span className="text-muted">קשר: </span><span dir="ltr">{orderBilling(o).phone}</span> · <span dir="ltr">{orderBilling(o).email}</span></div>
+                        <div><span className="text-muted">כתובת: </span>{orderBilling(o).street} {orderBilling(o).house}{orderBilling(o).apt ? `, דירה ${orderBilling(o).apt}` : ''}, {orderBilling(o).city}</div>
+                        {orderBilling(o).notes && <div className="break-words"><span className="text-muted">הערות הלקוח: </span>{orderBilling(o).notes}</div>}
+                      </div>
+                    )}
                     {parseItems(o) && (
                       <ul className="text-[13px] text-muted space-y-0.5">
                         {parseItems(o).map((it) => (
