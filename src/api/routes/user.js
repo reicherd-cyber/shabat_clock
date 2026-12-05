@@ -2,7 +2,7 @@
 import { Router } from 'express';
 import { query, withTransaction } from '../../db/pool.js';
 import { errors } from '../../config/errors.js';
-import { requireUser, signUserToken, invalidateSession, supportAskLimiter, supportMessageLimiter, supportMenuLimiter, phoneAddLimiter, previewLimiter, deviceWifiLimiter } from '../middleware.js';
+import { requireUser, signUserToken, invalidateSession, orderLimiter, supportAskLimiter, supportMessageLimiter, supportMenuLimiter, phoneAddLimiter, previewLimiter, deviceWifiLimiter } from '../middleware.js';
 import { normalizePhone, isValidIsraeliPhone } from '../../services/phone.js';
 import { getUser, verifyPin, setPin, listUserEmails, addUserEmail, removeUserEmail, accountsForEmail, parseUiPrefs, validateUiPrefs } from '../../services/users.js';
 import { isOwnerSession, requireOwner } from '../../services/accessLevel.js';
@@ -20,6 +20,10 @@ import { calendarTimeline, calendarNow } from '../../services/calendar.js';
 import { localParts } from '../../services/time.js';
 import { answerSupportQuestion } from '../../services/support.js';
 import { listReplies, markRepliesSeen, insertReply, cleanReplyBody } from '../../services/supportThread.js';
+import { getSetting } from '../../services/settings.js';
+import { buildCatalog, priceOrder } from '../../services/catalog.js';
+import { createOrder, leadForUser } from '../../services/crm.js';
+import { cardcomStatus, ensurePayToken, maxPayments } from '../../services/cardcom.js';
 
 export const userRouter = Router();
 userRouter.use(requireUser);
@@ -734,5 +738,91 @@ userRouter.post('/support/messages/:id/replies', async (req, res, next) => {
     }
     await act(req, 'reply', 'support_message', m.id, { reply_id: replyId });
     res.status(201).json({ id: replyId });
+  } catch (e) { next(e); }
+});
+
+// ── orders: the customer orders from the catalog and chooses how to pay ──────
+// 'card' → Cardcom's hosted page (the customer splits it into payments THERE, up
+// to cardcom.max_payments); 'rep' → the order waits and a Zimna representative
+// settles the payment with them. The server prices; the client only names items.
+// Same rows the admin's sales screen writes (services/crm.js), on the user's own
+// sales card, so the order shows up in /admin/orders like any other.
+const MAX_UNPAID_ORDERS = 5;
+const round2 = (n) => Math.round(Number(n) * 100) / 100;
+
+async function myOrders(userId) {
+  const rows = await query(
+    `SELECT o.id, o.description, o.items, o.amount, o.status, o.pay_pref, o.created_at,
+            COALESCE((SELECT SUM(p.amount) FROM crm_payments p WHERE p.order_id = o.id AND p.deleted_at IS NULL), 0) AS paid
+       FROM crm_orders o JOIN crm_leads l ON l.id = o.lead_id
+      WHERE l.user_id = ? AND l.deleted_at IS NULL AND o.deleted_at IS NULL
+      ORDER BY o.id DESC LIMIT 100`, [userId]);
+  const docs = rows.length
+    ? await query(
+      `SELECT order_id, doc_number, doc_url FROM crm_payments
+        WHERE deleted_at IS NULL AND doc_url IS NOT NULL AND order_id IN (${rows.map(() => '?').join(',')}) ORDER BY id`,
+      rows.map((r) => r.id))
+    : [];
+  return rows.map((r) => {
+    let items = null;
+    try { items = r.items ? JSON.parse(r.items) : null; } catch { items = null; }
+    const amount = Number(r.amount); const paid = Number(r.paid);
+    return {
+      id: r.id, description: r.description, status: r.status, pay_pref: r.pay_pref, created_at: r.created_at,
+      items: Array.isArray(items) ? items.map((i) => ({ label: i.label, qty: i.qty, total: i.total })) : null,
+      amount, paid, due: Math.max(0, round2(amount - paid)),
+      invoices: docs.filter((d) => d.order_id === r.id).map((d) => ({ number: d.doc_number, url: d.doc_url })),
+    };
+  });
+}
+
+userRouter.get('/orders', async (req, res, next) => {
+  try {
+    const card = await cardcomStatus();
+    res.json({
+      catalog: buildCatalog(await getSetting('menu.info.price_table', '')).map((i) => ({ key: i.key, channels: i.channels, install: i.install, label: i.label, price: i.price })),
+      orders: await myOrders(req.auth.userId),
+      card: card.configured,
+      max_payments: await maxPayments(),
+    });
+  } catch (e) { next(e); }
+});
+
+userRouter.post('/orders', orderLimiter, async (req, res, next) => {
+  try {
+    const pay = String(req.body?.pay || '');
+    if (!['card', 'rep'].includes(pay)) throw errors.validation('בחרו איך לשלם', { pay: 'card|rep' });
+    const priced = priceOrder(buildCatalog(await getSetting('menu.info.price_table', '')), req.body?.items);
+    if (!priced.items.length) throw errors.validation('בחרו לפחות פריט אחד', { items: 'required' });
+    if (pay === 'card' && !(await cardcomStatus()).configured) throw errors.validation('תשלום בכרטיס אינו זמין כרגע — אפשר להזמין ולשלם מול נציג');
+    const open = (await myOrders(req.auth.userId)).filter((o) => o.status === 'open' && o.due > 0).length;
+    if (open >= MAX_UNPAID_ORDERS) throw errors.validation('יש כבר כמה הזמנות פתוחות שלא שולמו. אפשר לשלם אותן, או לפנות אלינו כדי לבטל.');
+    const actor = actorStr(actorOf(req));
+    const lead = await leadForUser(req.auth.userId, actor);
+    const r = await createOrder({ leadId: lead.id, description: priced.description, amount: priced.amount, items: priced.items, payPref: pay, actor });
+    await act(req, 'create', 'crm_order', r.id, { after: { description: r.description, amount: r.amount, pay_pref: pay } });
+    const token = pay === 'card' ? await ensurePayToken(r.id) : null;
+    // The office hears about every customer order at once: a 'rep' order is waiting
+    // for a call; a 'card' order that stays unpaid is a sale to follow up.
+    import('../../monitor/health.js')
+      .then((m) => m.alertAdmins(`order_new:${r.id}`, `הזמנה חדשה מלקוח — ${lead.name}`,
+        `${lead.name} הזמין/ה דרך האתר: ${r.description} — ₪${r.amount} כולל מע״מ (הזמנה ${r.id}).\n`
+        + (pay === 'rep' ? 'אופן התשלום שנבחר: מול נציג זימנא — יש ליצור קשר עם הלקוח להסדרת התשלום.' : 'אופן התשלום שנבחר: כרטיס אשראי בדף התשלום. אם ההזמנה נשארת לא משולמת — כדאי ליצור קשר.')))
+      .catch((e) => console.error('[orders] alert:', e.message));
+    res.status(201).json({ id: r.id, pay_path: token ? `/pay/${token}` : null });
+  } catch (e) { next(e); }
+});
+
+// The pay page of one of MY unpaid orders (also for an order the office wrote for me).
+userRouter.post('/orders/:id/pay', orderLimiter, async (req, res, next) => {
+  try {
+    const order = (await myOrders(req.auth.userId)).find((o) => o.id === Number(req.params.id));
+    if (!order) throw errors.notFound();
+    if (order.status === 'cancelled') throw errors.validation('ההזמנה בוטלה');
+    if (!(order.due > 0)) throw errors.validation('ההזמנה כבר שולמה במלואה');
+    if (!(await cardcomStatus()).configured) throw errors.validation('תשלום בכרטיס אינו זמין כרגע');
+    const token = await ensurePayToken(order.id);
+    await act(req, 'pay_link', 'crm_order', order.id);
+    res.json({ pay_path: `/pay/${token}` });
   } catch (e) { next(e); }
 });

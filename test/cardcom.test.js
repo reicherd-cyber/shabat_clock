@@ -102,3 +102,16 @@ test('resolveAttachments: an id that walks out of the folder is ignored', async 
     assert.deepEqual(resolveAttachments([id]), [], id);
   }
 });
+
+test('clampPayments: 12 unless the setting names a whole number Cardcom accepts (1–36)', async () => {
+  const { clampPayments } = await import('../src/services/cardcom.js');
+  assert.equal(clampPayments(''), 12);
+  assert.equal(clampPayments(undefined), 12);
+  assert.equal(clampPayments('6'), 6);
+  assert.equal(clampPayments(' 1 '), 1);
+  assert.equal(clampPayments('36'), 36);
+  assert.equal(clampPayments('37'), 12);
+  assert.equal(clampPayments('0'), 12);
+  assert.equal(clampPayments('2.5'), 12);
+  assert.equal(clampPayments('abc'), 12);
+});

@@ -10,7 +10,9 @@ import { Card, Button, Input, ErrorNote, useAsync, SectionHead, FilterSelect, Ra
 const ORDER_STATUS = { open: 'פתוחה', delivered: 'סופקה', cancelled: 'בוטלה' };
 const PAY_STATE = { unpaid: 'לא שולם', partial: 'שולם חלקית', paid: 'שולם במלואו' };
 const PAY_CLS = { unpaid: 'bg-off-bg text-off', partial: 'bg-[#FEF4D6] text-[#92400E]', paid: 'bg-[#E7F6EC] text-[#006e00]' };
-const EMPTY = { status: '', pay: '', q: '', range: 'all', fromDate: '', fromHour: '', toDate: '', toHour: '' };
+// How a customer who ordered from their own panel asked to pay (null = the office wrote the order).
+const PAY_PREF = { rep: 'הזמנת לקוח · תשלום מול נציג', card: 'הזמנת לקוח · כרטיס אשראי', office: 'נרשמה במשרד' };
+const EMPTY = { status: '', pay: '', pref: '', q: '', range: 'all', fromDate: '', fromHour: '', toDate: '', toHour: '' };
 const ils = (n) => `₪${Number(n || 0).toLocaleString('he-IL')}`;
 const fmtD = (d) => (d ? new Date(d).toLocaleDateString('he-IL', { day: 'numeric', month: 'numeric', year: '2-digit' }) : '');
 
@@ -25,7 +27,7 @@ export function Orders() {
   useEffect(() => {
     const t = setTimeout(() => run(async () => {
       const q = new URLSearchParams();
-      for (const k of ['status', 'pay', 'q']) if (f[k]) q.set(k, f[k]);
+      for (const k of ['status', 'pay', 'pref', 'q']) if (f[k]) q.set(k, f[k]);
       if (stamps.from) q.set('from', stamps.from);
       if (stamps.to) q.set('to', stamps.to);
       setData(await adminApi.get(`/crm/orders?${q}`));
@@ -49,6 +51,10 @@ export function Orders() {
         <FilterSelect className="py-2 text-sm w-40" value={f.pay} onChange={(e) => set('pay')(e.target.value)}>
           <option value="">כל מצבי התשלום</option>
           {Object.entries(PAY_STATE).map(([k, n]) => <option key={k} value={k}>{n}</option>)}
+        </FilterSelect>
+        <FilterSelect className="py-2 text-sm w-52" value={f.pref} onChange={(e) => set('pref')(e.target.value)}>
+          <option value="">כל ההזמנות (לקוח / משרד)</option>
+          {Object.entries(PAY_PREF).map(([k, n]) => <option key={k} value={k}>{n}</option>)}
         </FilterSelect>
         <RangeFilter value={f.range} onChange={set('range')} keys={RANGE_LOG} hours custom={f} onCustom={(p) => setF((x) => ({ ...x, ...p }))} />
         <Input className="w-56 py-2 text-sm" placeholder="חיפוש: לקוח, טלפון או פריט…" value={f.q} onChange={(e) => set('q')(e.target.value)} />
@@ -94,7 +100,12 @@ export function Orders() {
                   <div className="font-medium">{o.lead_name}</div>
                   {o.lead_phone && <div className="text-xs text-muted" dir="ltr">{String(o.lead_phone).split(',')[0]}</div>}
                 </td>
-                <td className="px-3 py-2 min-w-0"><span className="block truncate max-w-[20rem]">{o.description}</span></td>
+                <td className="px-3 py-2 min-w-0">
+                  <span className="block truncate max-w-[20rem]">{o.description}</span>
+                  {o.pay_pref && (
+                    <span className={`inline-block mt-0.5 text-[11px] font-medium rounded-full px-2 py-px whitespace-nowrap ${o.pay_pref === 'rep' && o.due > 0 && o.status === 'open' ? 'bg-[#FEF4D6] text-[#92400E]' : 'bg-surface2 text-muted'}`}>{PAY_PREF[o.pay_pref]}</span>
+                  )}
+                </td>
                 <td className="px-3 py-2 whitespace-nowrap" dir="ltr">{ils(o.amount)}</td>
                 <td className="px-3 py-2 whitespace-nowrap" dir="ltr" style={{ color: Number(o.paid) > 0 ? '#006e00' : undefined }}>{ils(o.paid)}</td>
                 <td className="px-3 py-2 whitespace-nowrap font-medium" dir="ltr" style={{ color: o.due > 0 && o.status !== 'cancelled' ? '#e11d48' : undefined }}>{ils(o.due)}</td>

@@ -311,7 +311,9 @@ export function Crm() {
                 return (
                   <div key={o.id} className={`border border-line rounded-[10px] p-3 space-y-2 ${o.status === 'cancelled' ? 'opacity-50' : ''}`}>
                     <div className="flex items-center gap-2 flex-wrap">
-                      <b className="text-sm flex-1">{o.description}</b>
+                      <b className="text-sm flex-1">{o.description}
+                        {o.pay_pref && <span className="ms-2 text-[11px] font-medium rounded-full px-2 py-px bg-[#FEF4D6] text-[#92400E] whitespace-nowrap align-middle">{o.pay_pref === 'rep' ? 'הזמנת לקוח · תשלום מול נציג' : 'הזמנת לקוח · כרטיס אשראי'}</span>}
+                      </b>
                       <span className="text-sm">{ils(o.amount)}</span>
                       <Select className="!py-0.5 text-xs" value={o.status} disabled={busy}
                         onChange={(e) => run(async () => { await adminApi.patch(`/crm/orders/${o.id}`, { status: e.target.value }); await reopen(); })}>

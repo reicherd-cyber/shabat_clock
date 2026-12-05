@@ -7,7 +7,7 @@ import rateLimit from 'express-rate-limit';
 import { errors } from '../../config/errors.js';
 import { query } from '../../db/pool.js';
 import { requireAdmin } from '../middleware.js';
-import { orderWithLead, createPaymentPage, settle, cardcomStatus } from '../../services/cardcom.js';
+import { orderWithLead, createPaymentPage, settle, cardcomStatus, maxPayments } from '../../services/cardcom.js';
 
 export const payRouter = Router();
 const limiter = rateLimit({ windowMs: 60_000, limit: 40, standardHeaders: true, legacyHeaders: false });
@@ -31,6 +31,7 @@ async function summary(token) {
     paid: Number(order.paid),
     due: Math.max(0, due),
     cancelled: order.status === 'cancelled',
+    max_payments: await maxPayments(),
     test: (await cardcomStatus()).mode === 'test',
   };
 }

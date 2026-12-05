@@ -10,6 +10,7 @@ import Schedules from './user/Schedules.jsx';
 const Calendar = lazy(() => import('./user/Calendar.jsx'));
 import Settings from './user/Settings.jsx';
 import Help from './user/Help.jsx';
+import Order from './user/Order.jsx';
 import { ReadOnlyBanner } from './user/ReadOnlyBanner.jsx';
 import AdminLogin from './admin/AdminLogin.jsx';
 import WaAdminLogin from './admin/WaAdminLogin.jsx';
@@ -73,6 +74,8 @@ const TABS = [
   // מוקד השירות took היסטוריה's slot (user, 2026-10-29); the activity log is
   // now the third view of תוכניות (/schedules?view=history).
   { to: '/help', label: 'מוקד השירות', Icon: Headset },
+  // The customer's own orders: order from the catalog, pay by card or with a representative.
+  { to: '/order', label: 'הזמנות', Icon: ShoppingCart },
   { to: '/settings', label: 'הגדרות', Icon: SettingsIcon },
 ];
 
@@ -85,7 +88,7 @@ function UserLayout() {
   // not even ask (היסטוריה inside תוכניות) read it from the outlet context and
   // wait for a real answer instead of fetching /me again.
   const [readOnly, setReadOnly] = useState(null);
-  const tabs = readOnly ? TABS.filter((t) => t.to !== '/settings') : TABS;
+  const tabs = readOnly ? TABS.filter((t) => t.to !== '/settings' && t.to !== '/order') : TABS;
   // Shared accounts: every account this login's address may enter (own first).
   // More than one → the name in the header becomes a select box.
   const [accounts, setAccounts] = useState([]);
@@ -465,6 +468,7 @@ export default function App() {
           <Route path="/history" element={<Navigate to="/schedules?view=history" replace />} />
           <Route path="/settings" element={<Settings />} />
           <Route path="/help" element={<Help />} />
+          <Route path="/order" element={<Order />} />
         </Route>
         <Route path="/admin" element={<AdminLayout />}>
           <Route index element={<Monitoring />} />

@@ -15,6 +15,7 @@ import crypto from 'node:crypto';
 import { query, withTransaction } from '../db/pool.js';
 import { errors } from '../config/errors.js';
 import { localParts } from './time.js';
+import { getSetting } from './settings.js';
 
 const API = 'https://secure.cardcom.solutions/api/v11/';
 // GetLpResult codes that mean "the customer has not finished yet" (not a failure).
@@ -41,6 +42,15 @@ export function credsFor(mode, env = process.env) {
 }
 
 const round2 = (n) => Math.round(Number(n) * 100) / 100;
+
+// The most payments (תשלומים) the customer may split a charge into on Cardcom's
+// page: setting cardcom.max_payments, 12 unless set, within what Cardcom accepts
+// (1–36). 1 = no installments offered.
+export const DEFAULT_MAX_PAYMENTS = 12;
+export function clampPayments(v) {
+  const n = Number(String(v ?? '').trim() || DEFAULT_MAX_PAYMENTS);
+  return Number.isInteger(n) && n >= 1 && n <= 36 ? n : DEFAULT_MAX_PAYMENTS;
+}
 
 // Invoice lines for a payment of `amount` on `order`. Cardcom requires the lines to
 // sum to the amount charged, so: paying the whole order → its real catalog lines;
@@ -124,6 +134,9 @@ async function creds() {
   if (!c) throw errors.validation('קארדקום לא מוגדר בשרת (חסרים פרטי מסוף)');
   return c;
 }
+export async function maxPayments() {
+  return clampPayments(await getSetting('cardcom.max_payments', '').catch(() => ''));
+}
 // For the UI: is Cardcom usable, and in which mode.
 export async function cardcomStatus() {
   const mode = await cardcomMode();
@@ -193,6 +206,8 @@ export async function createPaymentPage({ payToken, baseUrl, actor = null, fresh
     WebHookUrl: `${baseUrl}/api/v1/cardcom/webhook?t=${txId}`,
     ProductName: String(order.description || `הזמנה ${order.id}`).slice(0, 100),
     Document: documentFor(lead, productsFor(order, due)),
+    // The customer picks the number of payments on Cardcom's page, up to this many.
+    AdvancedDefinition: { MinNumOfPayments: 1, MaxNumOfPayments: await maxPayments() },
   });
   if (Number(res.ResponseCode) !== 0 || !res.LowProfileId || !res.Url) {
     await query("UPDATE cardcom_transactions SET status = 'failed', response_code = ?, response_desc = ?, updated_at = UTC_TIMESTAMP() WHERE id = ?",

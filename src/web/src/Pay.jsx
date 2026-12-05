@@ -118,11 +118,13 @@ export default function Pay() {
                   {busy ? 'פותח דף תשלום…' : `לתשלום מאובטח · ${ils(data.due)}`}
                 </button>
               )}
+              {!settled && !data.cancelled && data.max_payments > 1 && <p className="text-xs text-center">אפשר לחלק את התשלום עד {data.max_payments} תשלומים — בוחרים בדף התשלום.</p>}
               {!settled && <p className="text-[11px] text-muted text-center leading-relaxed">התשלום מתבצע בדף מאובטח של קארדקום. פרטי הכרטיס אינם נשמרים אצלנו. חשבונית תישלח לאחר התשלום.</p>}
             </div>
           </>
         )}
       </div>
+      {tokens.user && <a href="/order" className="mt-5 text-white/90 text-sm underline">חזרה להזמנות שלי</a>}
       <p className="mt-6 text-white/60 text-xs">זימנא · 04-3131481</p>
     </div>
   );

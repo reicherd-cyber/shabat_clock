@@ -19,7 +19,7 @@ const cleanLanIp = (transport, ip) => {
   return v;
 };
 import { createUser, getUser, setPin, bcryptHash, setUserEmailAdmin } from '../../services/users.js';
-import { createOrder, addPayment } from '../../services/crm.js';
+import { createOrder, addPayment, leadForUser } from '../../services/crm.js';
 import { buildCatalog, priceOrder } from '../../services/catalog.js';
 import { cardcomStatus, ensurePayToken, createManualDocument, MANUAL_DOC_METHODS } from '../../services/cardcom.js';
 import { contactCard } from '../../services/contactCard.js';
@@ -1965,6 +1965,9 @@ adminRouter.get('/crm/orders', async (req, res, next) => {
     const where = ['o.deleted_at IS NULL', 'l.deleted_at IS NULL'];
     const params = [];
     if (['open', 'delivered', 'cancelled'].includes(req.query.status)) { where.push('o.status = ?'); params.push(req.query.status); }
+    // Who wrote the order: the customer from their panel (by the way they chose to pay) or the office.
+    if (['card', 'rep'].includes(req.query.pref)) { where.push('o.pay_pref = ?'); params.push(req.query.pref); }
+    if (req.query.pref === 'office') where.push('o.pay_pref IS NULL');
     const asDate = (v) => { const d = new Date(String(v || '')); return Number.isNaN(d.getTime()) ? null : d; };
     const from = asDate(req.query.from); const to = asDate(req.query.to);
     if (from) { where.push('o.created_at >= ?'); params.push(from); }
@@ -1976,7 +1979,7 @@ adminRouter.get('/crm/orders', async (req, res, next) => {
       params.push(like, like, like);
     }
     const rows = await query(
-      `SELECT o.id, o.lead_id, o.description, o.amount, o.status, o.created_at, l.name AS lead_name, l.phone AS lead_phone,
+      `SELECT o.id, o.lead_id, o.description, o.amount, o.status, o.created_at, o.pay_pref, l.name AS lead_name, l.phone AS lead_phone,
               COALESCE((SELECT SUM(p.amount) FROM crm_payments p WHERE p.order_id = o.id AND p.deleted_at IS NULL), 0) AS paid
          FROM crm_orders o JOIN crm_leads l ON l.id = o.lead_id
         WHERE ${where.join(' AND ')} ORDER BY o.id DESC LIMIT 500`, params);
@@ -2030,21 +2033,11 @@ adminRouter.post('/crm/orders/:id/pay-link', requireWrite, async (req, res, next
 // written for them: one live lead per user, created from the account's own details.
 adminRouter.post('/crm/leads/for-user', requireWrite, async (req, res, next) => {
   try {
-    const userId = Number(req.body?.user_id);
-    const [u] = await query(
-      `SELECT u.id, u.full_name, u.email,
-              (SELECT GROUP_CONCAT(p.phone ORDER BY p.is_primary DESC, p.id SEPARATOR ', ')
-                 FROM user_phones p WHERE p.user_id = u.id AND p.deleted_at IS NULL) AS phones
-         FROM users u WHERE u.id = ?`, [userId]);
-    if (!u) throw errors.notFound();
-    const [lead] = await query('SELECT id FROM crm_leads WHERE user_id = ? AND deleted_at IS NULL ORDER BY id LIMIT 1', [u.id]);
-    if (lead) return res.json({ id: lead.id, created: false });
-    const r = await query(
-      "INSERT INTO crm_leads (name, phone, email, status, user_id, source, created_by) VALUES (?,?,?,'customer',?,'משתמש במערכת',?)",
-      [String(u.full_name).slice(0, 100), u.phones ? String(u.phones).slice(0, 255) : null, u.email || null, u.id, adminActor(req)],
-    );
-    audit(req, 'crm_lead_create', 'crm_lead', r.insertId, { after: { name: u.full_name, user_id: u.id } });
-    return res.status(201).json({ id: r.insertId, created: true });
+    // Same lookup the customer's own order page uses (services/crm.js).
+    const lead = await leadForUser(Number(req.body?.user_id), adminActor(req));
+    if (!lead.created) return res.json({ id: lead.id, created: false });
+    audit(req, 'crm_lead_create', 'crm_lead', lead.id, { after: { name: lead.name, user_id: lead.user_id } });
+    return res.status(201).json({ id: lead.id, created: true });
   } catch (e) { return next(e); }
 });
 

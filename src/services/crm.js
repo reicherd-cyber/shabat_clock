@@ -49,8 +49,27 @@ export async function findLeads(q, { limit = 8 } = {}) {
   return rows;
 }
 
+// The sales card of an EXISTING system user (one live lead per user), opened from
+// the account's own details when there is none yet. Returns { id, created, name }.
+export async function leadForUser(userId, actor = null) {
+  const [u] = await query(
+    `SELECT u.id, u.full_name, u.email,
+            (SELECT GROUP_CONCAT(p.phone ORDER BY p.is_primary DESC, p.id SEPARATOR ', ')
+               FROM user_phones p WHERE p.user_id = u.id AND p.deleted_at IS NULL) AS phones
+       FROM users u WHERE u.id = ?`, [Number(userId)]);
+  if (!u) throw errors.notFound();
+  const [lead] = await query('SELECT id FROM crm_leads WHERE user_id = ? AND deleted_at IS NULL ORDER BY id LIMIT 1', [u.id]);
+  if (lead) return { id: lead.id, created: false, name: u.full_name, user_id: u.id };
+  const r = await query(
+    "INSERT INTO crm_leads (name, phone, email, status, user_id, source, created_by) VALUES (?,?,?,'customer',?,'משתמש במערכת',?)",
+    [String(u.full_name).slice(0, 100), u.phones ? String(u.phones).slice(0, 255) : null, u.email || null, u.id, actor],
+  );
+  return { id: r.insertId, created: true, name: u.full_name, user_id: u.id };
+}
+
 // items = the priced catalog lines (services/catalog.js priceOrder), or null for a free-text order.
-export async function createOrder({ leadId, description, amount, notes = null, items = null, actor = null }) {
+// payPref = how a customer who ordered from their own panel asked to pay ('card' | 'rep'); null for an admin's order.
+export async function createOrder({ leadId, description, amount, notes = null, items = null, payPref = null, actor = null }) {
   const desc = String(description || '').trim();
   const amt = Number(amount);
   if (!desc) throw errors.validation('description required', { description: 'required' });
@@ -58,8 +77,8 @@ export async function createOrder({ leadId, description, amount, notes = null, i
   const [lead] = await query('SELECT id, name FROM crm_leads WHERE id = ? AND deleted_at IS NULL', [Number(leadId)]);
   if (!lead) throw errors.notFound();
   const r = await query(
-    'INSERT INTO crm_orders (lead_id, description, amount, notes, items, created_by) VALUES (?,?,?,?,?,?)',
-    [lead.id, desc.slice(0, 255), amt, notes || null, items?.length ? JSON.stringify(items) : null, actor],
+    'INSERT INTO crm_orders (lead_id, description, amount, notes, items, pay_pref, created_by) VALUES (?,?,?,?,?,?,?)',
+    [lead.id, desc.slice(0, 255), amt, notes || null, items?.length ? JSON.stringify(items) : null, ['card', 'rep'].includes(payPref) ? payPref : null, actor],
   );
   // An order makes the lead a customer — the pipeline moves by itself.
   await query("UPDATE crm_leads SET status = 'customer', updated_by = ? WHERE id = ? AND status <> 'customer'", [actor, lead.id]);

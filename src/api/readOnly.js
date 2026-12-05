@@ -35,7 +35,7 @@ const ALLOWED_WRITES = new Set(['/me/switch']);
 // device Wi-Fi / inspection and the history are the owner's business.
 // The device id is ANY segment, not \d+: the handler coerces it (Number('01e0')
 // is 1, and '%31' decodes to '1'), so the guard must not be stricter than it.
-const HIDDEN_READS = [/^\/me\/./, /^\/support(\/|$)/, /^\/devices\/[^/]+\/(wifi|inspect)/, /^\/history(\/|$)/];
+const HIDDEN_READS = [/^\/me\/./, /^\/support(\/|$)/, /^\/orders(\/|$)/, /^\/devices\/[^/]+\/(wifi|inspect)/, /^\/history(\/|$)/];
 
 // Express matches routes case-insensitively, with or without a trailing slash,
 // and hands handlers DECODED params — so the decision must see the path the way

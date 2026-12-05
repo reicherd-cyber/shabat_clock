@@ -185,6 +185,8 @@ export const supportMessageLimiter = limited({ windowMs: 10 * 60_000, limit: 5, 
 // The numbered service menu: one request per tap, so a whole conversation is
 // a few dozen calls; the model/ticket steps inside it keep their own caps.
 export const supportMenuLimiter = limited({ windowMs: 60_000, limit: 40, keyGenerator: perUser });
+// A customer placing orders from their panel: a handful an hour is plenty.
+export const orderLimiter = limited({ windowMs: 60 * 60_000, limit: 10, keyGenerator: perUser });
 export const phoneAddLimiter = limited({ windowMs: 15 * 60_000, limit: 5, keyGenerator: perUser });
 // The editor's live preview is debounced client-side (~3/s at most while typing);
 // a holiday scheduler fans out to one calendar expansion per selected day.
