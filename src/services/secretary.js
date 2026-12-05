@@ -20,7 +20,9 @@ import Anthropic from '@anthropic-ai/sdk';
 import { env } from '../config/env.js';
 import { query } from '../db/pool.js';
 import { logAction } from './audit.js';
-import { normalizePhone } from './phone.js';
+import crypto from 'node:crypto';
+import { normalizePhone, isValidIsraeliPhone } from './phone.js';
+import { isValidIvrDigit } from './ivrCode.js';
 import { localParts } from './time.js';
 import { costUsd, totalInputTokens, quickAnswerParams } from './aiPricing.js';
 import { aiAllowed } from './aiBudget.js';
@@ -63,6 +65,17 @@ const FIELD_HE = { name: 'שם', phone: 'טלפון', email: 'אימייל', cit
 const changes = (input, skip) => Object.entries(input).filter(([k, v]) => !skip.includes(k) && v !== undefined)
   .map(([k, v]) => `${FIELD_HE[k] || k}: ${v === '' || v === null ? '—' : k === 'amount' ? ils(v) : (STATUS_HE[v] || v)}`).join(', ');
 
+// A Shelly's MAC as the system keys it: 12 hex characters, lower case ('' when it is not one). Pure.
+export const cleanMac = (v) => { const m = String(v ?? '').toLowerCase().replace(/[^0-9a-f]/g, ''); return m.length === 12 ? m : ''; };
+// "80f3dac7deec" → "80:F3:DA:C7:DE:EC" — the way it is printed on the unit, for the read-back.
+export const prettyMac = (v) => (cleanMac(v) ? cleanMac(v).toUpperCase().match(/../g).join(':') : String(v ?? ''));
+// The n smallest valid IVR codes this customer does not use yet. Pure.
+export function freeIvrDigits(taken, n) {
+  const used = new Set((taken || []).map(Number)); const out = [];
+  for (let d = 1; out.length < n && isValidIvrDigit(d); d++) if (!used.has(d)) out.push(d);
+  return out;
+}
+
 // The read-back line of one proposal, from its arguments alone — what the
 // admin approves is what runs. `lookup` carries names for ids that exist
 // ({leads: {id: name}, orders: {id: description}}); a placeholder id reads
@@ -71,6 +84,7 @@ export function describeProposal(name, input, lookup = {}, proposals = []) {
   const i = input || {};
   const leadName = (id) => (id < 0 ? proposals[-id - 1]?.input?.name : lookup.leads?.[id]) || `#${id}`;
   const orderName = (id) => (id < 0 ? proposals[-id - 1]?.input?.description : lookup.orders?.[id]) || `#${id}`;
+  const userName = (id) => (id < 0 ? proposals[-id - 1]?.input?.full_name : lookup.users?.[id]) || `#${id}`;
   switch (name) {
     case 'create_lead': return `ליד חדש: ${i.name}${i.phone ? `, ${i.phone}` : ''}${i.city ? `, ${i.city}` : ''}${i.notes ? ` (${i.notes})` : ''}`;
     case 'update_lead': return i.deleted === true ? `העברת ליד ${leadName(i.lead_id)} לארכיון` : `עדכון ליד ${leadName(i.lead_id)}: ${changes(i, ['lead_id', 'deleted'])}`;
@@ -84,6 +98,8 @@ export function describeProposal(name, input, lookup = {}, proposals = []) {
     case 'update_task': return i.deleted === true ? `מחיקת משימה #${i.task_id}` : i.status === 'done' && Object.keys(i).length === 2 ? `סימון משימה #${i.task_id} כבוצעה` : `עדכון משימה #${i.task_id}: ${changes(i, ['task_id', 'deleted'])}`;
     case 'reply_to_ticket': return `תשובה לפנייה #${i.ticket_id}: "${i.body}"${i.close ? ' וסגירתה' : ''}`;
     case 'my_devices_command': return `פקודה למכשירים שלך: ${i.text}`;
+    case 'create_customer': return `חשבון לקוח חדש במערכת: ${i.full_name}${i.phone ? `, ${i.phone}` : ''}${i.email ? `, ${i.email}` : ''}`;
+    case 'add_device': return `שיוך מכשיר ${prettyMac(i.mac)} ללקוח ${userName(i.user_id)}${i.name ? ` בשם "${i.name}"` : ''}${i.relay_count ? `, ${i.relay_count} ערוצים` : ''}${Array.isArray(i.channel_names) && i.channel_names.length ? ` (${i.channel_names.join(', ')})` : ''}`;
     default: return `${name} ${JSON.stringify(i)}`;
   }
 }
@@ -99,6 +115,8 @@ export function describeResult(name, input, out) {
     case 'create_task': return `✅ נפתחה משימה #${o.task_id}: ${o.title || i.title}${o.due_date ? ` (עד ${o.due_date})` : ''}`;
     case 'reply_to_ticket': return `✅ נשלחה תשובה לפנייה #${i.ticket_id}${o.delivered_via ? ` (${o.delivered_via})` : ''}`;
     case 'my_devices_command': return o.ok ? `✅ ${(o.done || []).join(', ')}${o.unacked ? ' — המכשיר לא אישר' : ''}` : `⚠️ ${o.clarification || 'הפקודה לא הובנה'}`;
+    case 'create_customer': return `✅ נפתח חשבון לקוח #${o.user_id}: ${o.full_name || i.full_name}${o.phone ? `, ${o.phone}` : ''}`;
+    case 'add_device': return `✅ מכשיר #${o.device_id} (${prettyMac(i.mac)}) שויך ל${o.customer || `לקוח #${i.user_id}`}: ${o.channels} ערוצים, קודי טלפון ${(o.ivr_codes || []).join(', ')}${o.waiting ? ' — המכשיר עוד לא מחובר; ייכנס לפעולה כשיתחבר' : ''}`;
     default: return `✅ ${describeProposal(name, i)}`;
   }
 }
@@ -199,6 +217,10 @@ export const TOOLS = [
     input_schema: { type: 'object', properties: { task_id: I('מזהה המשימה'), title: S('כותרת'), notes: S('פירוט'), status: S('open / in_progress / done', { enum: ['open', 'in_progress', 'done'] }), due_date: S('YYYY-MM-DD או "" לביטול'), priority: S('עדיפות', { enum: ['low', 'normal', 'high'] }), deleted: B('true = מחיקה רכה') }, required: ['task_id'] } },
   { name: 'reply_to_ticket', description: 'תשובה ללקוח על פנייה בתיבת התמיכה, במילים שהמנהל הכתיב (הלקוח מקבל אותה באימייל / בוואטסאפ). לכתוב רק מה שהמנהל אמר לענות.',
     input_schema: { type: 'object', properties: { ticket_id: I('מזהה הפנייה'), body: S('נוסח התשובה'), close: B('true = לסגור את הפנייה אחרי התשובה') }, required: ['ticket_id', 'body'] } },
+  { name: 'create_customer', description: 'פתיחת חשבון לקוח חדש במערכת (users) — מי שמקבל מכשיר ושולט בו בטלפון, באתר ובוואטסאפ. זה לא ליד ב-CRM. לחפש קודם עם find_contacts שאין כבר חשבון כזה.',
+    input_schema: { type: 'object', properties: { full_name: S('שם מלא'), phone: S('טלפון של הלקוח — ממנו יזוהה בטלפון ובוואטסאפ'), email: S('אימייל Google לכניסה לאתר (אופציונלי)'), notes: S('הערות (אופציונלי)') }, required: ['full_name', 'phone'] } },
+  { name: 'add_device', description: 'שיוך מכשיר Shelly לחשבון לקוח לפי כתובת ה-MAC שעל המכשיר (12 תווים 0-9 A-F). עובד גם כשהמכשיר עוד לא מחובר — הוא ייכנס לפעולה כשיתחבר. מספר הערוצים נלקח מהמכשיר או מהמלאי; relay_count רק אם המערכת ביקשה אותו.',
+    input_schema: { type: 'object', properties: { user_id: I('מזהה חשבון הלקוח (users.id) — מ-find_contacts, או המזהה השלילי של create_customer מאותה הודעה'), mac: S('כתובת ה-MAC כפי שנאמרה'), name: S('שם למכשיר (אופציונלי)'), relay_count: I('מספר הערוצים 1-4 — רק למכשיר שאינו במלאי'), channel_names: { type: 'array', items: { type: 'string' }, description: 'שמות לערוצים לפי הסדר (אופציונלי), למשל ["דוד","פלטה"]' } }, required: ['user_id', 'mac'] } },
   { name: 'my_devices_command', description: 'פקודה למכשירים של המנהל עצמו (חשבון הלקוח שלו), כמו "כבה את הדוד" או "הדלק את הפלטה בשש" (גם היא דורשת אישור).',
     input_schema: { type: 'object', properties: { text: S('הפקודה במילים, כפי שנאמרה') }, required: ['text'] } },
 ];
@@ -224,7 +246,7 @@ async function runTool(name, input, ctx) {
   };
 }
 
-const DRY_IDS = { create_lead: 'lead_id', create_order: 'order_id', add_payment: 'payment_id', add_finance_entry: 'entry_id', create_task: 'task_id', reply_to_ticket: 'reply_id' };
+const DRY_IDS = { create_customer: 'user_id', add_device: 'device_id', create_lead: 'lead_id', create_order: 'order_id', add_payment: 'payment_id', add_finance_entry: 'entry_id', create_task: 'task_id', reply_to_ticket: 'reply_id' };
 async function runWrite(name, input, ctx) {
   // The model sees exactly what production would return — no probe marker.
   if (ctx.dryRun) return { ok: true, ...(DRY_IDS[name] ? { [DRY_IDS[name]]: 999 } : {}), ...input };
@@ -435,6 +457,46 @@ async function runRead(name, input, ctx) {
       const { results, unacked } = await runNluActions({ userId: ctx.userId, actions: interp.actions, tz: interp.tz, source, actor: who });
       return { ok: true, done: interp.actions.map((a) => a.summary), results: results.map((r) => ({ relay: r.relay_name, action: r.action, status: r.status, reason: r.fail_reason || null })), unacked };
     }
+    case 'create_customer': {
+      const full_name = String(input.full_name || '').trim();
+      if (full_name.length < 2 || full_name.length > 100) throw new Error('שם הלקוח חסר');
+      const phone = normalizePhone(String(input.phone || ''));
+      if (!isValidIsraeliPhone(phone)) throw new Error('מספר הטלפון אינו תקין');
+      const [taken] = await query('SELECT user_id FROM user_phones WHERE phone = ? AND deleted_at IS NULL LIMIT 1', [phone]);
+      if (taken) throw new Error(`המספר ${phone} כבר שייך לחשבון לקוח #${taken.user_id}`);
+      const { createUser } = await import('./users.js');
+      // A random PIN completes the account (it gates the phone menu only when the
+      // customer turns that on, and they set their own in הגדרות) — never reported.
+      const user = await createUser({ full_name, pin: String(crypto.randomInt(0, 10000)).padStart(4, '0'), notes: input.notes || null, email: input.email || null, actor });
+      // Same as the admin panel: a phone the admin gives is verified at once.
+      await query('INSERT INTO user_phones (user_id, phone, is_primary, verified_at, created_by) VALUES (?,?,1,UTC_TIMESTAMP(),?)', [user.id, phone, actor]);
+      await logAction(who, 'create', 'user', user.id, { after: { full_name, phones: [phone], ...via } });
+      return { ok: true, user_id: user.id, full_name, phone };
+    }
+    case 'add_device': {
+      const userId = need(input.user_id, 'user_id');
+      const mac = cleanMac(input.mac);
+      if (!mac) throw new Error('כתובת ה-MAC אינה תקינה — 12 תווים, ספרות ו-A עד F');
+      const [u] = await query('SELECT id, full_name FROM users WHERE id = ?', [userId]);
+      if (!u) throw new Error(`אין חשבון לקוח #${userId}`);
+      const takenRows = await query('SELECT ivr_digit FROM relays WHERE user_id = ?', [userId]);
+      const digits = freeIvrDigits(takenRows.map((r) => r.ivr_digit), 4);
+      const names = Array.isArray(input.channel_names) ? input.channel_names.map((n) => String(n || '').trim().slice(0, 50)) : [];
+      // All four channel slots are offered; the unit keeps the ones it really has.
+      const relays = digits.map((d, k) => ({ relay_no: k + 1, ivr_digit: d, name: names[k] || undefined }));
+      const { registerShellyDevice } = await import('./devices.js');
+      const base = { userId, transport: 'mqtt', mac, name: input.name ? String(input.name).trim().slice(0, 60) : undefined, relays, actor, relay_count: input.relay_count };
+      let out; let waiting = false;
+      try {
+        out = await registerShellyDevice({ ...base, offline: false }); // connected now → verified live
+      } catch (e) {
+        if (!/לא מחובר/.test(String(e.message))) throw e;
+        out = await registerShellyDevice({ ...base, offline: true }); // not connected yet → waits for its first contact
+        waiting = true;
+      }
+      await logAction(who, 'register_shelly', 'device', out.id, { after: { mac, transport: 'mqtt', user_id: userId, offline: waiting, ...via } });
+      return { ok: true, device_id: out.id, customer: u.full_name, channels: out.relays, ivr_codes: digits.slice(0, out.relays), waiting };
+    }
     default:
       throw new Error(`כלי לא מוכר: ${name}`);
   }
@@ -443,13 +505,14 @@ async function runRead(name, input, ctx) {
 // ── the model ─────────────────────────────────────────────────────────
 export const RULES = `את/ה המזכיר/ה של משרד זימנא (שעון שבת חכם: בקרים לדוד, פלטה ותאורה עם תזמונים לשבת, מכירה והתקנה ללקוחות בישראל). מנהל-העל כותב לך בוואטסאפ כמו למזכירה אנושית — בעברית חופשית, לפעמים הודעה קולית שתומללה (עם שגיאות תמלול), לפעמים חצי משפט שממשיך את ההודעה הקודמת.
 
-התפקיד: להבין מה המנהל רוצה ולבצע, בעזרת הכלים — ליד חדש, הזמנה, תשלום, הכנסה/הוצאה, משימה/תזכורת, תשובה לפנייה, בירור על לקוח או על המערכת. יש לך גישה מלאה; כל פעולה נרשמת על שם המנהל.
+התפקיד: להבין מה המנהל רוצה ולבצע, בעזרת הכלים — ליד חדש, הזמנה, תשלום, הכנסה/הוצאה, משימה/תזכורת, תשובה לפנייה, פתיחת חשבון לקוח חדש במערכת, שיוך מכשיר ללקוח לפי MAC, בירור על לקוח או על המערכת. יש לך גישה מלאה; כל פעולה נרשמת על שם המנהל.
 
 איך לפעול:
 1. שום פעולה לא מתבצעת בלי אישור של המנהל, והאישור נעשה על ידי המערכת, לא על ידך: בקשה ברורה — לקרוא לכלי הכתיבה עם כל הפרטים (סכום, תאריך, קטגוריה וכו'). המערכת לא מבצעת אלא רושמת הצעה, מצרפת להודעה שלך את רשימת הפעולות בניסוח שלה ואת כפתורי האישור, ומבצעת בדיוק אותן כשהמנהל מאשר. לכן בתור כזה: אל תפרטו את הפעולות בטקסט ואל תכתבו "לאשר?" — רק משפט הקשר קצר (למשל: "משה כהן לא קיים — אפתח ליד חדש"), או כלום. פעולה שתלויה ברשומה שטרם נוצרה (הזמנה לליד חדש) — קראו גם לה, עם המזהה השלילי שהוחזר. אחרי שהמנהל אישר, המערכת מדווחת בעצמה; ההודעה הבאה שלו היא בקשה חדשה. "לא"/"בטל" להצעה — המערכת מטפלת. שאלות ובירורים (קריאה בלבד) — לענות מיד, בלי אישור.
 2. ספק אמיתי — לשאול שאלה אחת קצרה ולחכות. ספק = חסר פרט הכרחי (סכום להזמנה, על מה ההוצאה), או כמה התאמות לשם, או בקשה שאפשר להבין בשתי דרכים. לא לנחש סכומים. תאריך/קטגוריה/אמצעי תשלום שלא נאמרו — ברירת מחדל סבירה (היום, "כללי", מזומן) בלי לשאול.
 3. שם של אדם: קודם לבדוק ברשימת הלידים שבהקשר, ואם אינו שם — find_contacts פעם אחת עם החלק היציב של השם (השם הפרטי או שם המשפחה; תמלול משבש שמות, ולכן חלק מהשם עדיף על השם המלא). אם יש התאמה אחת סבירה — לפעול עליה. אם אין — להזמנה: לפתוח ליד חדש בשם שנאמר ואז את ההזמנה, ולומר למנהל שזה איש קשר חדש (ואפשר להוסיף טלפון/עיר). לא לפתוח ליד כפול.
 3א. יש שני סוגי רשומות: ליד ב-CRM (מכירה: הזמנות ותשלומים) וחשבון לקוח במערכת (users: טלפונים, מכשירים, ממסרים). שאלה על מכשירים, חיבור, מצב או תזמונים של לקוח — זה חשבון לקוח: find_contacts ואז customer_details (לא lead_details). רשימת הלידים שבהקשר אינה רשימת חשבונות הלקוח.
+3ב. "לקוח חדש" / "משתמש חדש" / "תפתח חשבון" = create_customer (שם + טלפון חובה; בלי טלפון — לשאול). "תוסיף/תשייך מכשיר" עם MAC = add_device על חשבון הלקוח (find_contacts → customers; אם כמה מתאימים — לשאול). לקוח חדש ומכשיר באותה הודעה — שתי הקריאות, השנייה עם המזהה השלילי שהוחזר. את ה-MAC להעביר כפי שנאמר, בלי לתקן ובלי לנחש תווים; אם חסרים תווים (לא 12) — לשאול. הודעה קולית שתומללה משבשת אותיות ומספרים: במקרה כזה לבקש שיכתבו את ה-MAC.
 4. תשובה קודמת שלך שאלה משהו והמנהל ענה רק את הפרט החסר ("6000", "בביט") — זו תשובה לשאלה; להשלים את הפעולה המקורית.
 5. "בטל/תמחק את זה", "לא, זה היה…" — מתייחס לפעולה האחרונה שלך; המזהה נמצא בדיווח הקודם שלך, והביטול הוא update_*/delete_* על אותו מזהה (deleted=true / status=cancelled) — לא רישום מחדש. תיקון ("זה היה 5000") — עדכון אותה רשומה. מחיקה או ביטול — רק על פי בקשה מפורשת של המנהל.
 6. ללא ליד לא פותחים הזמנה; ללא הזמנה פתוחה לא רושמים תשלום (אם ללקוח כמה הזמנות פתוחות ולא ברור על איזו — לשאול). הכנסה כללית שאינה על הזמנה — לספר ההכנסות.
@@ -559,14 +622,16 @@ export async function secretaryTurn({ admin, phone, userId = null, text, exclude
 
 // Names for the ids a read-back mentions (an order for lead #12 reads "הזמנה לדוד כהן").
 async function lookupNames(proposals) {
-  const leadIds = []; const orderIds = [];
+  const leadIds = []; const orderIds = []; const userIds = [];
   for (const { name, input } of proposals) {
     if (['create_order', 'update_lead'].includes(name) && input?.lead_id > 0) leadIds.push(Number(input.lead_id));
     if (['add_payment', 'update_order'].includes(name) && input?.order_id > 0) orderIds.push(Number(input.order_id));
+    if (name === 'add_device' && input?.user_id > 0) userIds.push(Number(input.user_id));
   }
+  const users = userIds.length ? await query(`SELECT id, full_name FROM users WHERE id IN (${userIds.map(() => '?').join(',')})`, userIds) : [];
   const leads = leadIds.length ? await query(`SELECT id, name FROM crm_leads WHERE id IN (${leadIds.map(() => '?').join(',')})`, leadIds) : [];
   const orders = orderIds.length ? await query(`SELECT o.id, CONCAT(l.name, ' — ', o.description) AS d FROM crm_orders o JOIN crm_leads l ON l.id = o.lead_id WHERE o.id IN (${orderIds.map(() => '?').join(',')})`, orderIds) : [];
-  return { leads: Object.fromEntries(leads.map((l) => [l.id, l.name])), orders: Object.fromEntries(orders.map((o) => [o.id, o.d])) };
+  return { leads: Object.fromEntries(leads.map((l) => [l.id, l.name])), orders: Object.fromEntries(orders.map((o) => [o.id, o.d])), users: Object.fromEntries(users.map((x) => [x.id, x.full_name])) };
 }
 
 // The admin's yes: the recorded proposals run in order, exactly as recorded,
@@ -603,4 +668,6 @@ export const SECRETARY_HELP = `אני המזכירה של המשרד. כתבו �
 • הוצאה 300 דלק · הכנסה 1200 התקנה אצל לוי
 • תזכיר לי מחר להתקשר ללוי
 • מה פתוח? · סיכום החודש · מה המצב עם כהן? · פניות חדשות
-• תענה לפנייה 12: המכשיר יגיע מחר`;
+• תענה לפנייה 12: המכשיר יגיע מחר
+• לקוח חדש יוסי לוי 0521234567
+• תשייך ליוסי לוי מכשיר 80F3DAC7DEEC`;

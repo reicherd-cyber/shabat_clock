@@ -82,3 +82,24 @@ test('the office secretary never plays the gate: its rules forbid asking for cod
   assert.match(RULES, /לא שער הכניסה/);
   assert.match(RULES, /לעולם אל תבקש\/י קוד, סיסמה או אימות/);
 });
+
+test('secretary: new customer + device by MAC read back and chain by placeholder', async () => {
+  const { PLACEHOLDER, substituteIds, describeProposal, describeResult, cleanMac, prettyMac, freeIvrDigits, TOOLS: T } = await import('../src/services/secretary.js');
+  for (const n of ['create_customer', 'add_device']) assert.ok(T.some((t) => t.name === n), n);
+  assert.equal(cleanMac('80:F3:DA:C7:DE:EC'), '80f3dac7deec');
+  assert.equal(cleanMac('80f3dac7dee'), ''); // 11 characters is not a MAC
+  assert.equal(cleanMac('80f3dac7deeg'), '');
+  assert.equal(prettyMac('80f3dac7deec'), '80:F3:DA:C7:DE:EC');
+  assert.deepEqual(freeIvrDigits([1, 2, 4], 4), [3, 5, 6, 7]);
+  assert.deepEqual(freeIvrDigits([], 2), [1, 2]);
+  const proposals = [
+    { name: 'create_customer', input: { full_name: 'יוסי לוי', phone: '0521234567' } },
+    { name: 'add_device', input: { user_id: PLACEHOLDER(0), mac: '80F3DAC7DEEC', channel_names: ['דוד', 'פלטה'] } },
+  ];
+  assert.equal(describeProposal('create_customer', proposals[0].input, {}, proposals), 'חשבון לקוח חדש במערכת: יוסי לוי, 0521234567');
+  assert.equal(describeProposal('add_device', proposals[1].input, {}, proposals), 'שיוך מכשיר 80:F3:DA:C7:DE:EC ללקוח יוסי לוי (דוד, פלטה)');
+  assert.equal(describeProposal('add_device', { user_id: 7, mac: '80f3dac7deec' }, { users: { 7: 'דוד כהן' } }), 'שיוך מכשיר 80:F3:DA:C7:DE:EC ללקוח דוד כהן');
+  assert.equal(substituteIds(proposals[1].input, [31]).user_id, 31);
+  assert.equal(describeResult('add_device', proposals[1].input, { device_id: 9, customer: 'יוסי לוי', channels: 2, ivr_codes: [1, 2], waiting: true }),
+    '✅ מכשיר #9 (80:F3:DA:C7:DE:EC) שויך ליוסי לוי: 2 ערוצים, קודי טלפון 1, 2 — המכשיר עוד לא מחובר; ייכנס לפעולה כשיתחבר');
+});
