@@ -70,7 +70,7 @@ test('lpStatus: paid only when page AND card transaction succeeded for the right
   const ok = { ResponseCode: 0, TranzactionInfo: { ResponseCode: 0, TranzactionId: 99, Amount: 2000 } };
   assert.equal(lpStatus(ok, 2000), 'paid');
   assert.equal(lpStatus(ok, '2000.00'), 'paid');
-  assert.equal(lpStatus(ok, 1999), 'failed'); // amount mismatch is never "paid"
+  assert.equal(lpStatus(ok, 1999), 'paid_other'); // the card WAS charged, a different amount: recorded and flagged, never "failed"
   assert.equal(lpStatus({ ResponseCode: 0, TranzactionInfo: { ResponseCode: 33, TranzactionId: 99, Amount: 2000 } }, 2000), 'failed');
   assert.equal(lpStatus({ ResponseCode: 0 }, 2000), 'failed'); // no transaction at all
   assert.equal(lpStatus({ ResponseCode: 0, TranzactionInfo: { ResponseCode: 0, TranzactionId: 0, Amount: 2000 } }, 2000), 'failed');

@@ -12,7 +12,7 @@
 // (and a click on dev would switch production). Production's .env says live; dev's
 // says nothing, so dev can only ever be test.
 import crypto from 'node:crypto';
-import { query, withTransaction } from '../db/pool.js';
+import { query, withTransaction, withNamedLock } from '../db/pool.js';
 import { errors } from '../config/errors.js';
 import { localParts } from './time.js';
 import { getSetting } from './settings.js';
@@ -23,6 +23,8 @@ const API = 'https://secure.cardcom.solutions/api/v11/';
 const PENDING_CODES = new Set([5117, 5118, 5119]);
 // A page we opened is handed back to the same order for this long (double-press guard).
 const PAGE_REUSE_MIN = 20;
+// …and for this long even after a failed/cancelled return (which otherwise opens a new page).
+const FRESH_REUSE_SEC = 30;
 // 'failed' is NOT final while the page can still be used: a declined first card
 // followed by a good one on the same page must still be recorded. Re-verified for a day.
 const RECHECK_FAILED_MS = 24 * 3600 * 1000;
@@ -83,14 +85,16 @@ export function documentFor(lead, products) {
   return doc;
 }
 
-// Classify a GetLpResult answer: 'paid' | 'pending' | 'failed'. Paid needs BOTH the
-// page result and the card transaction itself to be 0 — and the amount to match.
+// Classify a GetLpResult answer: 'paid' | 'paid_other' | 'pending' | 'failed'. Paid
+// needs BOTH the page result and the card transaction itself to be 0. 'paid_other' =
+// the card WAS charged, but a different amount than we asked for: money was taken, so
+// it must be recorded (as what was really charged) and flagged — never "failed".
 export function lpStatus(result, expectedAmount) {
   const code = Number(result?.ResponseCode);
   if (PENDING_CODES.has(code)) return 'pending';
   const t = result?.TranzactionInfo;
   if (code === 0 && t && Number(t.ResponseCode) === 0 && Number(t.TranzactionId) > 0) {
-    return Math.abs(round2(t.Amount) - round2(expectedAmount)) < 0.005 ? 'paid' : 'failed';
+    return Math.abs(round2(t.Amount) - round2(expectedAmount)) < 0.005 ? 'paid' : 'paid_other';
   }
   return 'failed';
 }
@@ -174,7 +178,17 @@ export async function ensurePayToken(orderId) {
 
 // Open a hosted payment page for what is still due on the order. `baseUrl` is the
 // public origin Cardcom redirects the customer back to and posts the webhook to.
-export async function createPaymentPage({ payToken, baseUrl, actor = null, fresh = false }) {
+// Two presses at once (two tabs, a spouse with the same link) must not open two
+// pages for the full balance — both paid meant two charges. The whole lookup-or-open
+// runs under a per-order lock, so the second press waits and gets the first's page.
+export async function createPaymentPage(args) {
+  const pre = await orderWithLead('o.pay_token = ?', args.payToken);
+  if (!pre) throw errors.notFound();
+  const r = await withNamedLock(`cardcom_page_${pre.order.id}`, 30, () => openPaymentPage(args));
+  if (!r.locked) throw errors.validation('דף התשלום נפתח כרגע — נסו שוב בעוד רגע');
+  return r.value;
+}
+async function openPaymentPage({ payToken, baseUrl, actor = null, fresh = false }) {
   const found = await orderWithLead('o.pay_token = ?', payToken);
   if (!found) throw errors.notFound();
   const { order, lead, due } = found;
@@ -185,12 +199,14 @@ export async function createPaymentPage({ payToken, baseUrl, actor = null, fresh
   // link) gets the SAME Cardcom page back instead of a second page for the full
   // balance — two pages completed meant two charges. `fresh` (the customer came
   // back from a failed/cancelled attempt) skips the reuse: that page may be dead.
-  if (!fresh) {
+  // Even a `fresh` request reuses a page opened seconds ago: that is a double press,
+  // not a return from a dead page.
+  {
     const [open] = await query(
       `SELECT id, page_url FROM cardcom_transactions
         WHERE order_id = ? AND status = 'pending' AND mode = ? AND amount = ? AND page_url IS NOT NULL
-          AND created_at > UTC_TIMESTAMP() - INTERVAL ? MINUTE
-        ORDER BY id DESC LIMIT 1`, [order.id, c.mode, due, PAGE_REUSE_MIN]);
+          AND created_at > UTC_TIMESTAMP() - INTERVAL ? SECOND
+        ORDER BY id DESC LIMIT 1`, [order.id, c.mode, due, fresh ? FRESH_REUSE_SEC : PAGE_REUSE_MIN * 60]);
     if (open) return { txId: open.id, url: open.page_url, amount: due, reused: true };
   }
   const r = await query('INSERT INTO cardcom_transactions (order_id, amount, mode, created_by) VALUES (?,?,?,?)', [order.id, due, c.mode, actor]);
@@ -253,6 +269,9 @@ export async function settle(txId) {
     return { status };
   }
   const f = paidFields(result);
+  // What the card was REALLY charged — normally exactly what we asked for.
+  const other = status === 'paid_other';
+  const charged = other ? round2(result.TranzactionInfo.Amount) : round2(tx.amount);
   const lp = localParts(new Date(), 'Asia/Jerusalem');
   const ymd = `${lp.y}-${String(lp.mo).padStart(2, '0')}-${String(lp.d).padStart(2, '0')}`;
   const done = await withTransaction(async (conn) => {
@@ -261,19 +280,19 @@ export async function settle(txId) {
       `SELECT o.amount, COALESCE((SELECT SUM(p.amount) FROM crm_payments p WHERE p.order_id = o.id AND p.deleted_at IS NULL), 0) AS paid
          FROM crm_orders o WHERE o.id = ? FOR UPDATE`, [tx.order_id]);
     const [claim] = await conn.query(
-      `UPDATE cardcom_transactions SET status = 'paid', tranzaction_id = ?, approval_number = ?, last4 = ?, num_payments = ?,
+      `UPDATE cardcom_transactions SET status = 'paid', amount = ?, tranzaction_id = ?, approval_number = ?, last4 = ?, num_payments = ?,
               doc_type = ?, doc_number = ?, doc_url = ?, response_code = 0, response_desc = ?, updated_at = UTC_TIMESTAMP()
         WHERE id = ? AND status IN ('pending','failed')`,
-      [f.tranzaction_id, f.approval_number, f.last4, f.num_payments, f.doc_type, f.doc_number, f.doc_url, desc, tx.id],
+      [charged, f.tranzaction_id, f.approval_number, f.last4, f.num_payments, f.doc_type, f.doc_number, f.doc_url, desc, tx.id],
     );
     if (!claim.affectedRows) return null;
     const dueBefore = ord ? round2(Number(ord.amount) - Number(ord.paid)) : null;
-    const over = dueBefore != null && dueBefore < round2(tx.amount) - 0.005;
-    const note = `כרטיס אשראי${f.last4 ? ` ••${f.last4}` : ''}${f.num_payments > 1 ? ` · ${f.num_payments} תשלומים` : ''}${tx.mode === 'test' ? ' · בדיקה' : ''}${over ? ' · ⚠ תשלום עודף — לבדיקה' : ''}`;
+    const over = dueBefore != null && dueBefore < charged - 0.005;
+    const note = `כרטיס אשראי${f.last4 ? ` ••${f.last4}` : ''}${f.num_payments > 1 ? ` · ${f.num_payments} תשלומים` : ''}${tx.mode === 'test' ? ' · בדיקה' : ''}${other ? ` · ⚠ חויב ₪${charged} במקום ₪${round2(tx.amount)} — לבדיקה` : ''}${over ? ' · ⚠ תשלום עודף — לבדיקה' : ''}`;
     const [p] = await conn.query(
       `INSERT INTO crm_payments (order_id, amount, method, paid_on, note, doc_type, doc_number, doc_url, cardcom_tx_id, created_by)
        VALUES (?,?, 'credit', ?,?,?,?,?,?, 'cardcom')`,
-      [tx.order_id, tx.amount, ymd, note, f.doc_type, f.doc_number, f.doc_url, tx.id],
+      [tx.order_id, charged, ymd, note, f.doc_type, f.doc_number, f.doc_url, tx.id],
     );
     await conn.query('UPDATE cardcom_transactions SET payment_id = ? WHERE id = ?', [p.insertId, tx.id]);
     return { payment_id: p.insertId, over, dueBefore };
@@ -282,12 +301,19 @@ export async function settle(txId) {
     const [now] = await query('SELECT status, payment_id, doc_url FROM cardcom_transactions WHERE id = ?', [tx.id]);
     return now;
   }
+  if (other) {
+    console.error(`[cardcom] AMOUNT MISMATCH order ${tx.order_id}: tx ${tx.id} asked ${tx.amount}, charged ${charged}`);
+    import('../monitor/health.js')
+      .then((m) => m.alertAdmins(`cardcom_mismatch:${tx.id}`, `סכום חיוב שונה בהזמנה ${tx.order_id}`,
+        `בהזמנה ${tx.order_id} ביקשנו לחייב ₪${round2(tx.amount)}, אבל קארדקום מדווח על חיוב מאושר של ₪${charged}.\nהתשלום נרשם לפי הסכום שחויב בפועל. יש לבדוק את העסקה ואת החשבונית בקארדקום.${tx.mode === 'test' ? '\n(סביבת בדיקות)' : ''}`))
+      .catch((e) => console.error('[cardcom] mismatch alert:', e.message));
+  }
   if (done.over) {
     // The money WAS taken, so it is recorded — but somebody has to refund it.
-    console.error(`[cardcom] OVERPAID order ${tx.order_id}: tx ${tx.id} charged ${tx.amount}, only ${done.dueBefore} was due`);
+    console.error(`[cardcom] OVERPAID order ${tx.order_id}: tx ${tx.id} charged ${charged}, only ${done.dueBefore} was due`);
     import('../monitor/health.js')
       .then((m) => m.alertAdmins(`cardcom_overpaid_${tx.order_id}`, `תשלום עודף בהזמנה ${tx.order_id}`,
-        `בהזמנה ${tx.order_id} התקבל תשלום בכרטיס על סך ₪${tx.amount}, אבל היתרה לתשלום הייתה ₪${done.dueBefore}.\nכנראה הלקוח שילם פעמיים (שני דפי תשלום). יש לבדוק ולזכות בקארדקום.${tx.mode === 'test' ? '\n(סביבת בדיקות)' : ''}`))
+        `בהזמנה ${tx.order_id} התקבל תשלום בכרטיס על סך ₪${charged}, אבל היתרה לתשלום הייתה ₪${done.dueBefore}.\nכנראה הלקוח שילם פעמיים (שני דפי תשלום). יש לבדוק ולזכות בקארדקום.${tx.mode === 'test' ? '\n(סביבת בדיקות)' : ''}`))
       .catch((e) => console.error('[cardcom] overpaid alert:', e.message));
   }
   return { status: 'paid', payment_id: done.payment_id, doc_url: f.doc_url };

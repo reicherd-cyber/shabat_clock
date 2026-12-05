@@ -144,7 +144,7 @@ export async function sendEmail({ to, subject, text, html = null, kind = 'other'
 
 // Count the distinct user emails a broadcast would reach (for the confirm dialog).
 export async function broadcastRecipientCount() {
-  const [row] = await query("SELECT COUNT(DISTINCT LOWER(email)) AS n FROM users WHERE email IS NOT NULL AND email <> ''");
+  const [row] = await query("SELECT COUNT(DISTINCT LOWER(email)) AS n FROM users WHERE status = 'active' AND email IS NOT NULL AND email <> ''");
   return Number(row?.n || 0);
 }
 
@@ -153,7 +153,7 @@ export async function broadcastRecipientCount() {
 // so progress shows on the admin אימיילים page. Meant to be fire-and-forget — the
 // caller returns to the admin immediately. One recipient per person (de-duped email).
 export async function sendBroadcast({ subject, text, html = null, from = null, adminId = null, attachments = [] }) {
-  const rows = await query("SELECT id, email FROM users WHERE email IS NOT NULL AND email <> ''");
+  const rows = await query("SELECT id, email FROM users WHERE status = 'active' AND email IS NOT NULL AND email <> ''");
   const seen = new Map();
   for (const r of rows) {
     const e = String(r.email).trim().toLowerCase();

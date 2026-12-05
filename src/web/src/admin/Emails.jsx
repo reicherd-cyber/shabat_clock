@@ -211,7 +211,7 @@ export function Emails() {
     try {
       for (const file of files) {
         const res = await fetch(`/api/v1/admin/emails/attachment?name=${encodeURIComponent(file.name)}`, {
-          method: 'POST', headers: { Authorization: `Bearer ${tokens.admin}`, 'Content-Type': file.type || 'application/octet-stream' }, body: file,
+          method: 'POST', headers: { Authorization: `Bearer ${tokens.admin}`, 'Content-Type': 'application/octet-stream' }, body: file,
         });
         const j = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(j?.error?.message || `העלאת ${file.name} נכשלה`);

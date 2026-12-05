@@ -387,6 +387,7 @@ export async function pushScheduleToDevice(deviceId) {
   }
 
   const wire = await buildWirePayload(deviceId);
+  assertDeviceCommand(device.device_uid, 'schedule'); // sandbox: only allow-listed units
   await new Promise((resolve, reject) => {
     connectMqtt().publish(`dev/${device.device_uid}/schedule`, JSON.stringify(wire), { qos: 1, retain: true }, (err) => {
       if (err) reject(err); else resolve();

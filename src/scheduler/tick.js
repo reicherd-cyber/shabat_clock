@@ -148,9 +148,13 @@ async function shellyStateIs(s, action) {
 // minute later — the backup then switched it OFF again ("אור הנחל", 2026-12).
 // The customer's later word wins; the server must not re-apply the occurrence.
 export const MANUAL_SINCE_SQL = `SELECT 1 FROM commands
-  WHERE relay_id = ? AND source NOT IN ('schedule','system') AND status = 'acked' AND COALESCE(acked_at, requested_at) > ? LIMIT 1`;
-async function manualSince(relayId, occurrenceUtc) {
-  const rows = await query(MANUAL_SINCE_SQL, [relayId, new Date(occurrenceUtc).toISOString().slice(0, 19).replace('T', ' ')]);
+  WHERE relay_id = ? AND source NOT IN ('schedule','system') AND status = 'acked' AND requested_at > ? AND action <> ? LIMIT 1`;
+// Judged by when the customer PRESSED (requested_at), not when the unit acked: a
+// press seconds before the due time that is acked just after it came BEFORE the
+// schedule, so the schedule still has to win. And only a switch to the OPPOSITE
+// state overrides the occurrence.
+async function manualSince(relayId, occurrenceUtc, action) {
+  const rows = await query(MANUAL_SINCE_SQL, [relayId, new Date(occurrenceUtc).toISOString().slice(0, 19).replace('T', ' '), action]);
   return rows.length > 0;
 }
 
@@ -283,7 +287,7 @@ export async function tick(now = new Date()) {
     // The state differs, but the customer switched the channel by hand after
     // the due time: the occurrence is settled (the unit ran it, they overrode
     // it) — record it and leave their choice alone.
-    if (await manualSince(s.relay_id, occ.occurrenceUtc)) {
+    if (await manualSince(s.relay_id, occ.occurrenceUtc, occ.action)) {
       await insertOccurrenceRow({
         scheduleId: s.id, occurrenceUtc: occ.occurrenceUtc, occurrenceLocal: occ.occurrenceLocal,
         action: occ.action, executedBy: 'device', status: 'executed',
@@ -339,7 +343,7 @@ async function retryFailed(schedules) {
       continue;
     }
     // A hand-made switch after the occurrence overrides it — stop retrying.
-    if (await manualSince(s.relay_id, row.occurrence_utc)) {
+    if (await manualSince(s.relay_id, row.occurrence_utc, row.action)) {
       await query(
         "UPDATE schedule_executions SET status = 'executed', executed_by = 'device' WHERE id = ? AND status = 'failed'",
         [row.id],

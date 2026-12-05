@@ -1,6 +1,6 @@
 // §3.3 admin panel. support = read-only [D15]; every write audit-logged.
 import { Router, raw } from 'express';
-import { query, withTransaction, pool, poolStats } from '../../db/pool.js';
+import { query, withTransaction, withNamedLock, pool, poolStats } from '../../db/pool.js';
 import { errors, ApiError } from '../../config/errors.js';
 import { requireAdmin, requireWrite, requireSuperadmin, signUserToken, invalidateSession } from '../middleware.js';
 import { isIP } from 'node:net';
@@ -1003,6 +1003,7 @@ adminRouter.post('/emails/preview', requireSuperadmin, async (req, res, next) =>
 // Upload a picture to embed in a composed email → returns its public URL.
 adminRouter.post('/emails/image', requireSuperadmin, raw({ type: () => true, limit: '5mb' }), async (req, res, next) => {
   try {
+    if (!Buffer.isBuffer(req.body)) throw errors.validation('התמונה לא התקבלה — נסו שוב');
     const name = saveEmailImage(req.body);
     const base = String(await getSetting('email.asset_base', '')).trim() || `${req.protocol}://${req.get('host')}`;
     res.status(201).json({ url: `${base}/email-images/${name}` });
@@ -1014,6 +1015,9 @@ adminRouter.post('/emails/image', requireSuperadmin, raw({ type: () => true, lim
 // back — the file itself is never served publicly, only re-read at send time.
 adminRouter.post('/emails/attachment', requireSuperadmin, raw({ type: () => true, limit: '10mb' }), async (req, res, next) => {
   try {
+    // The global JSON parser runs first: a body sent as application/json never reaches
+    // raw() as bytes. The panel uploads as octet-stream; anything else is refused here.
+    if (!Buffer.isBuffer(req.body)) throw errors.validation('הקובץ לא התקבל — נסו לצרף שוב');
     const att = saveEmailAttachment(req.body, req.query?.name);
     res.status(201).json(att); // { id, filename, size }
   } catch (e) { next(e); }
@@ -1978,18 +1982,30 @@ adminRouter.get('/crm/orders', async (req, res, next) => {
       where.push('(l.name LIKE ? OR l.phone LIKE ? OR o.description LIKE ?)');
       params.push(like, like, like);
     }
-    const rows = await query(
-      `SELECT o.id, o.lead_id, o.description, o.amount, o.status, o.created_at, o.pay_pref, l.name AS lead_name, l.phone AS lead_phone,
+    // The payment state is filtered in SQL and the totals come from their own
+    // aggregate: filtering and summing the 500 newest rows in JS silently dropped
+    // older unpaid orders and understated what is owed.
+    const base = `SELECT o.id, o.lead_id, o.description, o.amount, o.status, o.created_at, o.pay_pref, l.name AS lead_name, l.phone AS lead_phone,
               COALESCE((SELECT SUM(p.amount) FROM crm_payments p WHERE p.order_id = o.id AND p.deleted_at IS NULL), 0) AS paid
          FROM crm_orders o JOIN crm_leads l ON l.id = o.lead_id
-        WHERE ${where.join(' AND ')} ORDER BY o.id DESC LIMIT 500`, params);
+        WHERE ${where.join(' AND ')}`;
+    const PAY_SQL = { unpaid: 'x.paid <= 0', partial: 'x.paid > 0 AND ROUND(x.amount - x.paid, 2) > 0', paid: 'x.paid > 0 AND ROUND(x.amount - x.paid, 2) <= 0' };
+    const payCond = PAY_SQL[req.query.pay] || '1=1';
+    const rows = await query(`SELECT x.* FROM (${base}) x WHERE ${payCond} ORDER BY x.id DESC LIMIT 500`, params);
+    // Money totals leave cancelled orders out — they are neither owed nor expected.
+    const [tot] = await query(
+      `SELECT COUNT(*) AS n,
+              COALESCE(SUM(CASE WHEN x.status <> 'cancelled' THEN x.amount END), 0) AS amount,
+              COALESCE(SUM(CASE WHEN x.status <> 'cancelled' THEN x.paid END), 0) AS paid,
+              COALESCE(SUM(CASE WHEN x.status <> 'cancelled' THEN GREATEST(ROUND(x.amount - x.paid, 2), 0) END), 0) AS due
+         FROM (${base}) x WHERE ${payCond}`, params);
     const docs = rows.length
       ? await query(
         `SELECT order_id, doc_number, doc_url FROM crm_payments
           WHERE deleted_at IS NULL AND doc_url IS NOT NULL AND order_id IN (${rows.map(() => '?').join(',')}) ORDER BY id`,
         rows.map((r) => r.id))
       : [];
-    let out = rows.map((r) => {
+    const out = rows.map((r) => {
       const amount = Number(r.amount); const paid = Number(r.paid);
       const due = Math.max(0, Math.round((amount - paid) * 100) / 100);
       return {
@@ -1998,11 +2014,8 @@ adminRouter.get('/crm/orders', async (req, res, next) => {
         invoices: docs.filter((d) => d.order_id === r.id).map((d) => ({ number: d.doc_number, url: d.doc_url })),
       };
     });
-    if (['unpaid', 'partial', 'paid'].includes(req.query.pay)) out = out.filter((r) => r.pay_state === req.query.pay);
-    // Money totals leave cancelled orders out — they are neither owed nor expected.
-    const live = out.filter((r) => r.status !== 'cancelled');
-    const sum = (k) => Math.round(live.reduce((a, r) => a + r[k], 0) * 100) / 100;
-    res.json({ rows: out, totals: { count: out.length, amount: sum('amount'), paid: sum('paid'), due: sum('due') } });
+    const n2 = (v) => Math.round(Number(v) * 100) / 100;
+    res.json({ rows: out, totals: { count: Number(tot.n), amount: n2(tot.amount), paid: n2(tot.paid), due: n2(tot.due) } });
   } catch (e) { next(e); }
 });
 
@@ -2137,6 +2150,12 @@ adminRouter.post('/crm/orders/:id/payments', requireWrite, async (req, res, next
 adminRouter.post('/crm/payments/:id/invoice', requireWrite, async (req, res, next) => {
   const id = Number(req.params.id);
   let claimed = false;
+  // One issue attempt per payment at a time, across tabs, admins and processes. A
+  // RETRY of a stuck row has no row state left to claim (it is already 'issuing'),
+  // so two confirmed retries at once both reached Cardcom — two real invoices. Under
+  // the lock the second one waits for nothing: it is refused, and a later attempt
+  // re-reads the row and sees the invoice the first one saved.
+  const work = async () => {
   try {
     const [p] = await query(
       "SELECT id, order_id, amount, method, DATE_FORMAT(paid_on, '%Y-%m-%d') AS paid_on, doc_number, doc_type FROM crm_payments WHERE id = ? AND deleted_at IS NULL", [id]);
@@ -2170,6 +2189,11 @@ adminRouter.post('/crm/payments/:id/invoice', requireWrite, async (req, res, nex
     if (claimed) await query("UPDATE crm_payments SET doc_type = NULL WHERE id = ? AND doc_type = 'issuing'", [id]).catch(() => {});
     next(e);
   }
+  };
+  try {
+    const r = await withNamedLock(`crm_invoice_${id}`, 0, work);
+    if (!r.locked) next(errors.validation('החשבונית כבר בהפקה — המתינו לסיום לפני ניסיון נוסף'));
+  } catch (e) { next(e); }
 });
 
 // Email a payment's invoice to the customer (from the Zimna sender, logged in the
@@ -2293,7 +2317,10 @@ adminRouter.get('/contact/callbacks', async (req, res, next) => {
       callbacks: rows.map((r) => {
         const needsFile = r.recording_path && r.recording_path !== 'none' && r.answer_secs == null;
         const wav = needsFile ? readCallRecording(r.id) : null;
-        return { id: r.id, phone: r.phone, status: r.status, created_at: r.created_at, recording: recordingState(r, wav ? wavSeconds(wav) : null, Date.now() - new Date(r.created_at).getTime()) };
+        const wavSecs = wav ? wavSeconds(wav) : null;
+        // Measured once, then remembered: the next opening of the card reads no file.
+        if (wavSecs != null) query('UPDATE callbacks SET answer_secs = ? WHERE id = ? AND answer_secs IS NULL', [Math.floor(wavSecs), r.id]).catch(() => {});
+        return { id: r.id, phone: r.phone, status: r.status, created_at: r.created_at, recording: recordingState(r, wavSecs, Date.now() - new Date(r.created_at).getTime()) };
       }),
     });
   } catch (e) { next(e); }

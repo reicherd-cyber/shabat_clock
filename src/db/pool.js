@@ -23,6 +23,27 @@ export async function query(sql, params) {
 }
 
 // Runs fn inside a transaction; rolls back on throw.
+// Run fn while holding a MySQL named lock (GET_LOCK) — serialises one piece of work
+// across requests AND across server processes. Waits up to waitSec for the lock.
+// Returns { locked: false } when it could not be taken, else { locked: true, value }.
+// The lock lives on a dedicated connection; fn uses the pool as usual.
+export async function withNamedLock(name, waitSec, fn) {
+  const conn = await pool.getConnection();
+  let broken = false;
+  try {
+    const [[r]] = await conn.query('SELECT GET_LOCK(?, ?) AS ok', [String(name).slice(0, 64), waitSec]);
+    if (Number(r?.ok) !== 1) return { locked: false };
+    try {
+      return { locked: true, value: await fn() };
+    } finally {
+      // A connection that cannot release must not go back to the pool holding the lock.
+      await conn.query('SELECT RELEASE_LOCK(?)', [String(name).slice(0, 64)]).catch(() => { broken = true; });
+    }
+  } finally {
+    if (broken) conn.destroy(); else conn.release();
+  }
+}
+
 export async function withTransaction(fn) {
   const conn = await pool.getConnection();
   try {

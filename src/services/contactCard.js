@@ -80,7 +80,8 @@ export async function resolveIdentity({ userId = null, leadId = null, phone = nu
   if (user || phones.size) {
     const conds = []; const params = [];
     if (user) { conds.push('user_id = ?'); params.push(user.id); }
-    if (phones.size) { conds.push(`phone IN (${[...phones].map(() => '?').join(',')})`); params.push(...phones); }
+    // crm_leads.phone may hold several numbers ("050…, 052…") — match each number inside it.
+    for (const p of phones) { conds.push("phone LIKE CONCAT('%', ?, '%')"); params.push(String(p).replace(/[\\%_]/g, '')); }
     const more = await query(`SELECT id FROM crm_leads WHERE deleted_at IS NULL AND (${conds.join(' OR ')})`, params);
     more.forEach((r) => leadIdSet.add(r.id));
   }
