@@ -66,7 +66,9 @@ export function confirmWord(text) {
 }
 
 // Greetings / help requests get the capabilities message instead of a model call.
-const GREET = /^(היי|הי|שלום|הלו|אהלן|בוקר טוב|ערב טוב|לילה טוב|עזרה|תפריט|help|hi|hello|hey|start|התחל)[\s!.?]*$/i;
+// "ברוך הבא לזימנא" is the opening line WhatsApp shows in an empty chat (ice breaker);
+// tapping it sends it as the customer's first message.
+const GREET = /^(ברוך הבא לזימנא|ברוכים הבאים לזימנא|היי|הי|שלום|הלו|אהלן|בוקר טוב|ערב טוב|לילה טוב|עזרה|תפריט|help|hi|hello|hey|start|התחל)[\s!.?]*$/i;
 export const isGreeting = (text) => GREET.test(String(text || '').trim());
 
 // "מצב" / "סטטוס" → relay status list (no model call).

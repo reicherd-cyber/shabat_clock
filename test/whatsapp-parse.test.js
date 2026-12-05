@@ -50,6 +50,7 @@ test('confirmWord: Hebrew/English/digit yes-no, trailing punctuation tolerated',
 
 test('intent helpers: greeting, status, question routing', () => {
   assert.equal(isGreeting('שלום'), true);
+  assert.equal(isGreeting('ברוך הבא לזימנא'), true); // the tappable opening line of an empty chat
   assert.equal(isGreeting('היי!'), true);
   assert.equal(isGreeting('שלום, כבה את הסלון'), false);
   assert.equal(isStatusRequest('מצב'), true);
