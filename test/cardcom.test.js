@@ -17,6 +17,7 @@ test('modeFor: live only when this server says so explicitly; everything else is
   assert.equal(modeFor({}), 'test');
   assert.equal(modeFor({ CARDCOM_MODE: '' }), 'test');
   assert.equal(modeFor({ CARDCOM_MODE: 'test' }), 'test');
+  assert.equal(modeFor({ CARDCOM_MODE: 'dev' }), 'test'); // the dev server's own .env says dev
   assert.equal(modeFor({ CARDCOM_MODE: 'production' }), 'test');
   // real terminal details present but no explicit mode → still test
   assert.equal(modeFor({ CARDCOM_TERMINAL: '111', CARDCOM_API_NAME: 'x' }), 'test');
