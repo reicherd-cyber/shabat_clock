@@ -354,7 +354,7 @@ async function emergencyConfirm(session) {
   session.invalidCount = 0;
   await appendPath(session.callLogId, 'svc_emergency');
   return ask(await speak('ivr.svc_emergency', {},
-    'קו זה מיועד למקרי חירום בלבד, להעברת השיחה לתורן הקישו 1, לחזרה הקישו כוכבית'));
+    'קו זה מיועד למקרי חירום בלבד, להעברת השיחה לנציג הקישו 1, לחזרה הקישו כוכבית'));
 }
 async function emergencyTransfer(session) {
   const { admin, phone, dialable, ringSeconds } = await currentOnCall();
@@ -365,13 +365,13 @@ async function emergencyTransfer(session) {
     // No reachable on-call number, or no return path configured → take a message
     // straight away (and still alert, since an emergency went unanswered).
     if (!returnFolder) console.warn('[ivr] ivr.agent_return_folder empty — emergency goes to voicemail without ringing');
-    return emergencyLeaveMessage(session, [{ t: 'כרגע אין תורן זמין בקו.' }]);
+    return emergencyLeaveMessage(session, [{ t: 'כרגע אין נציג זמין בקו.' }]);
   }
   session.state = 'SVC_EMERGENCY_RETURN';
   session.data.transferRing = ringSeconds;
   session.invalidCount = 0;
   await appendPath(session.callLogId, `emergency:${admin?.id ?? '?'}`);
-  const transferMsg = await speak('ivr.svc_emergency_transfer', {}, 'מעבירים את שיחתכם לתורן, אנא המתינו');
+  const transferMsg = await speak('ivr.svc_emergency_transfer', {}, 'מעבירים את שיחתכם לנציג, אנא המתינו');
   // Preferred: a Yemot routing extension that whispers to the on-call ("emergency,
   // press 1 to accept") before bridging — also keeps the call out of their personal
   // voicemail. We set its number per call, then hand the caller into it; on
