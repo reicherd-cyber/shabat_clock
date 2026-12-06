@@ -92,6 +92,11 @@ const PROMPTS = {
   sched_browse_ops: 'למחיקת תזמון זה, הַקִּישׁוּ 3, להוספת תזמון חדש, הַקִּישׁוּ 4, לחזרה, הַקִּישׁוּ כוכבית',
   sched_del_confirm: 'להקיש 1 לאישור, 2 לביטול',
   sched_deleted: 'התזמון נמחק',
+  // — the plans menu: switch a plan off / back on without deleting it (key 5) —
+  sched_browse_disable: 'להשבתה בלי למחוק, הַקִּישׁוּ 5',
+  sched_browse_enable: 'להפעלה מחדש, הַקִּישׁוּ 5',
+  sched_disabled: 'הושבת, ולא נמחק',
+  sched_enabled: 'הופעל מחדש',
   sched_type: 'לתזמון חד פעמי, הַקִּישׁוּ 1, לתזמון יומי קבוע, הַקִּישׁוּ 2, לתזמון שבועי, הַקִּישׁוּ 3',
   sched_sides: 'לתזמון הדלקה וכיבוי, הַקִּישׁוּ 1, להדלקה בלבד, הַקִּישׁוּ 2, לכיבוי בלבד, הַקִּישׁוּ 3',
   sched_once_day: 'לתזמון להיום, הַקִּישׁוּ 1, למחר, הַקִּישׁוּ 2',

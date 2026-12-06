@@ -31,6 +31,7 @@ const KEY_HE = {
   sched_browse_next: 'תזמון — התזמון הבא', sched_browse_prev: 'תזמון — התזמון הקודם',
   sched_browse_ops: 'תזמון — פעולות על תזמון', sched_browse_empty: 'תזמון — עיון, רשימה ריקה',
   sched_del_confirm: 'תזמון — אישור מחיקה', sched_deleted: 'תזמון — נמחק',
+  sched_browse_disable: 'תוכנית — השבתה (5)', sched_browse_enable: 'תוכנית — הפעלה מחדש (5)', sched_disabled: 'תוכנית — הושבתה', sched_enabled: 'תוכנית — הופעלה מחדש',
   // פקודה קולית
   nlu_listen: 'האזנה לבקשה קולית', nlu_listen_short: 'האזנה לבקשה קולית (מקוצר)',
   nlu_thinking: 'פקודה קולית — מעבד בקשה', nlu_confirm: 'אישור בקשה קולית',
@@ -61,7 +62,7 @@ const GROUPS = [
   { title: 'תפריט ושיחה', keys: ['greeting', 'main_menu', 'main_menu_voice', 'main_menu_service', 'invalid_input', 'goodbye'] },
   { title: 'זיהוי ואבטחה', keys: ['pin_prompt', 'auth_fail', 'locked_out', 'user_code_prompt', 'unknown_caller'] },
   { title: 'פקודות ומצב', keys: ['cmd_ok', 'cmd_verified', 'cmd_no_flow', 'cmd_closed', 'cmd_stuck_on', 'cmd_not_switched', 'cmd_offline', 'no_relays', 'state_on', 'state_off', 'state_unknown'] },
-  { title: 'תזמון בטלפון', keys: ['sched_type', 'sched_sides', 'sched_once_day', 'sched_on_day', 'sched_on_time', 'sched_off_day', 'sched_off_time', 'sched_saved', 'sched_invalid', 'sched_none', 'sched_browse_next', 'sched_browse_prev', 'sched_browse_ops', 'sched_browse_empty', 'sched_del_confirm', 'sched_deleted'] },
+  { title: 'תזמון בטלפון', keys: ['sched_type', 'sched_sides', 'sched_once_day', 'sched_on_day', 'sched_on_time', 'sched_off_day', 'sched_off_time', 'sched_saved', 'sched_invalid', 'sched_none', 'sched_browse_next', 'sched_browse_prev', 'sched_browse_ops', 'sched_browse_empty', 'sched_browse_disable', 'sched_browse_enable', 'sched_disabled', 'sched_enabled', 'sched_del_confirm', 'sched_deleted'] },
   { title: 'פקודה קולית', keys: ['nlu_listen', 'nlu_listen_short', 'nlu_thinking', 'nlu_confirm', 'nlu_on_now', 'nlu_off_now', 'nlu_on_at', 'nlu_off_at', 'nlu_today_at', 'nlu_tomorrow_at', 'nlu_done', 'nlu_giveup', 'nlu_parse_error', 'nlu_exec_error'] },
   { title: 'מכירות ושירות', keys: ['sales_menu', 'sales_info', 'sales_record', 'sales_thanks', 'svc_menu', 'svc_ask', 'svc_helped', 'svc_leave', 'svc_done', 'svc_emergency', 'svc_emergency_transfer', 'svc_emergency_whisper', 'agent_transfer', 'agent_record', 'agent_return', 'agent_done'] },
   { title: 'ניהול בטלפון', keys: ['main_menu_admin', 'admin_listen'] },
@@ -119,6 +120,10 @@ const FLOW_KNOWN = {
             {
               press: '3', label: 'מחיקת תזמון', keys: ['sched_del_confirm'],
               children: [{ press: '1 אישור', label: 'התזמון נמחק', keys: ['sched_deleted'] }],
+            },
+            {
+              press: '5', label: 'השבתה / הפעלה מחדש של התוכנית (בלי למחוק)', keys: ['sched_browse_disable', 'sched_browse_enable'],
+              children: [{ label: 'מה שנשמע אחרי ההקשה', keys: ['sched_disabled', 'sched_enabled'] }],
             },
             {
               press: '4', label: 'הוספת תזמון', note: 'קודם בחירת מכשיר',

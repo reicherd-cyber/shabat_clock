@@ -71,7 +71,11 @@
     "svc_done": "שמחים לעזור, להתראות",
     "svc_emergency": "קו זה מיועד למקרי חירום בלבד, להעברת השיחה לתורן הַקֵּשׁ 1, לחזרה הַקֵּשׁ כוכבית",
     "svc_emergency_transfer": "מעבירים את שיחתכם לתורן, אנא המתינו",
-    "svc_emergency_whisper": "שיחת חירום ממוקד זמנא, להמשך הקישו 1, לדחייה הקישו 2"
+    "svc_emergency_whisper": "שיחת חירום ממוקד זמנא, להמשך הקישו 1, לדחייה הקישו 2",
+    "sched_browse_disable": "להשבתה בלי למחוק, הַקִּישׁוּ 5",
+    "sched_browse_enable": "להפעלה מחדש, הַקִּישׁוּ 5",
+    "sched_disabled": "הושבת, ולא נמחק",
+    "sched_enabled": "הופעל מחדש"
   },
   "files": {
     "main_menu": "99/100",
@@ -143,6 +147,10 @@
     "svc_done": "99/166",
     "svc_emergency": "99/167",
     "svc_emergency_transfer": "99/168",
+    "sched_browse_disable": "99/169",
+    "sched_browse_enable": "99/170",
+    "sched_disabled": "99/171",
+    "sched_enabled": "99/172",
     "svc_emergency_whisper": "11/M1693"
   },
   "retired": {
