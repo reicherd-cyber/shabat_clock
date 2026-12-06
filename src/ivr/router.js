@@ -10,7 +10,7 @@ import { pendingPhoneAddCode } from '../services/otp.js';
 import { ensureContact } from '../services/contacts.js';
 import { enabledRelaysForUser } from '../services/relays.js';
 import { sendImmediateCommand } from '../services/commands.js';
-import { createSchedule, deleteSchedule, deletePlan, listSchedules, describePlansHe, validateScheduleRules } from '../services/schedules.js';
+import { createSchedule, updateSchedule, deleteSchedule, deletePlan, setPlanEnabled, listSchedules, describePlansHe, validateScheduleRules } from '../services/schedules.js';
 import { logAction } from '../services/audit.js';
 import { startCall, setCallUser, appendPath, finishCall } from '../services/callLogs.js';
 import { query } from '../db/pool.js';
@@ -434,7 +434,8 @@ async function salesVoicemailDone(session, { hungUp = false } = {}) {
 // Schedules browser (main menu → תזמונים): plays one PLAN and navigates — the plan
 // as the site shows it (name, channels, its on/off times by days; schedules.js
 // describePlansHe), not one database row at a time. A row outside any plan is one item.
-// 1 next, 2 previous (offered only from the 2nd), 3 delete THIS item (a whole plan), 4 add.
+// 1 next, 2 previous (offered only from the 2nd), 3 delete THIS item (a whole plan), 4 add,
+// 5 switch THIS item off / back on without deleting it (the site's toggle).
 // The list is refetched on every hop so a delete or a parallel web change is
 // always reflected; the index is clamped when the list shrinks.
 async function schedBrowse(session, message = null) {
@@ -442,7 +443,7 @@ async function schedBrowse(session, message = null) {
   session.invalidCount = 0;
   const scheds = await listSchedules({ userId: session.userId });
   const items = describePlansHe(scheds);
-  session.data.schedList = items.map((p) => ({ plan_id: p.plan_id, ids: p.ids, name: p.name, desc: p.desc }));
+  session.data.schedList = items.map((p) => ({ plan_id: p.plan_id, ids: p.ids, name: p.name, enabled: p.enabled, desc: p.desc }));
   if (!items.length) {
     return ask([
       ...await speak('ivr.sched_none', {}, 'אין תזמונים במערכת'),
@@ -455,6 +456,9 @@ async function schedBrowse(session, message = null) {
     { t: `${i + 1} מתוך ${items.length}, ${session.data.schedList[i].desc},` },
     ...await speak('ivr.sched_browse_next', {}, 'לתזמון הבא, הקישו 1'),
     ...(i > 0 ? await speak('ivr.sched_browse_prev', {}, 'לתזמון הקודם, הקישו 2') : []),
+    ...(session.data.schedList[i].enabled
+      ? await speak('ivr.sched_browse_disable', {}, 'להשבתה בלי למחוק, הקישו 5')
+      : await speak('ivr.sched_browse_enable', {}, 'להפעלה מחדש, הקישו 5')),
     ...await speak('ivr.sched_browse_ops', {}, 'למחיקת תזמון זה, הקישו 3, להוספת תזמון חדש, הקישו 4, לחזרה, הקישו כוכבית'),
   ], { message });
 }
@@ -1073,6 +1077,25 @@ ivrRouter.get(['/ivr', '/ivr/:token'], async (req, res, next) => {
           if (session.data.schedIdx === 0) return res.send(await invalidInput(session));
           session.data.schedIdx -= 1;
           return res.send(await schedBrowse(session));
+        }
+        if (input === '5') {
+          // Off / back on — the plan stays; nothing is deleted. Same call the site's toggle makes.
+          const cur = list[session.data.schedIdx];
+          const turnOn = !cur.enabled;
+          const actor = `ivr:${session.userId}`;
+          if (cur.plan_id) {
+            const r = await setPlanEnabled({ userId: session.userId, planId: cur.plan_id, isEnabled: turnOn, actor });
+            await logAction({ type: 'ivr', id: session.userId }, 'plan_toggle', 'schedule', r.first_id, { plan_id: r.plan_id, name: r.name, members: r.members, before: r.before, after: r.after, via: 'ivr_menu' });
+          } else {
+            for (const id of cur.ids) {
+              await updateSchedule({ userId: session.userId, scheduleId: id, patch: { is_enabled: turnOn }, actor });
+              await logAction({ type: 'ivr', id: session.userId }, 'update', 'schedule', id, { after: { is_enabled: turnOn, via: 'ivr_menu' } });
+            }
+          }
+          await appendPath(session.callLogId, turnOn ? 'sched_enabled' : 'sched_disabled');
+          return res.send(await schedBrowse(session, turnOn
+            ? await speak('ivr.sched_enabled', {}, 'הופעל מחדש')
+            : await speak('ivr.sched_disabled', {}, 'הושבת, ולא נמחק')));
         }
         if (input === '3') {
           await appendPath(session.callLogId, 'sched_del');
