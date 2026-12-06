@@ -1034,3 +1034,85 @@ export function scheduleEvents(row) {
 }
 
 export { wallToUtc };
+
+// ── plans, read out over the phone ────────────────────────────────────────────
+// The IVR schedules menu reads a תוכנית the way the site shows it: its name, its
+// channels, and its on/off times grouped by the days they run on —
+// "יום חול, לערוץ בית שני, בימים ראשון עד שישי, הדלקה בשעה 05:00, כיבוי בשעה 09:30, …"
+// — instead of one database row at a time (a plan is many rows: one per day and
+// channel). Rows without a plan are read one by one, as before. Pure.
+// No '.' in the output: Yemot treats a dot inside read text as an item separator.
+
+// [1..6] → "בימים ראשון עד שישי" · [1,3] → "בימי ראשון ושלישי" · all seven / none → "כל יום"
+export function daysHe(days) {
+  const d = [...new Set((days || []).map(Number).filter((n) => n >= 1 && n <= 7))].sort((a, b) => a - b);
+  if (!d.length || d.length === 7) return 'כל יום';
+  if (d.length === 1) return `ביום ${DAY_NAMES_HE[d[0]]}`;
+  const run = d.every((n, i) => i === 0 || n === d[i - 1] + 1);
+  if (run && d.length >= 3) return `בימים ${DAY_NAMES_HE[d[0]]} עד ${DAY_NAMES_HE[d[d.length - 1]]}`;
+  const names = d.map((n) => DAY_NAMES_HE[n]);
+  return `בימי ${names.slice(0, -1).join(', ')} ו${names[names.length - 1]}`;
+}
+
+// listSchedules rows → the items the phone menu walks through, oldest first:
+// [{ plan_id | null, ids: [schedule ids], name, enabled, desc }]
+export function describePlansHe(rows) {
+  const groups = new Map();
+  for (const r of rows || []) {
+    const key = r.plan_id ? `p:${r.plan_id}` : `s:${r.id}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(r);
+  }
+  const hhmm = (t) => String(t).slice(0, 5);
+  const items = [];
+  for (const members of groups.values()) {
+    const first = members[0];
+    const ids = members.map((m) => m.id);
+    const enabled = members.some((m) => m.is_enabled);
+    if (!first.plan_id) {
+      items.push({ plan_id: null, ids, name: first.name || null, enabled, desc: describeScheduleHe(first) });
+      continue;
+    }
+    const channels = [...new Map(members.map((m) => [m.relay_id, m.relay_name])).values()];
+    // Every channel of a plan carries the same schedulers — read one channel's.
+    const mine = members.filter((m) => m.relay_id === first.relay_id);
+    // Weekly actions fold across their days: same action at the same moment → one line.
+    const weekly = new Map();
+    const other = [];
+    for (const m of mine) {
+      if (m.repeat_type !== 'weekly') { const d = describeDatedHe(m); if (d && !other.includes(d)) other.push(d); continue; }
+      for (const [action, label] of [['on', 'הדלקה'], ['off', 'כיבוי']]) {
+        const time = m[`${action}_time`];
+        if (!time) continue;
+        const anchor = m[`${action}_anchor`];
+        const zman = anchor && anchor !== 'clock';
+        const k = `${action}|${zman ? `${anchor}|${m[`${action}_offset_min`] ?? 0}` : hhmm(time)}`;
+        if (!weekly.has(k)) weekly.set(k, { label, time: hhmm(time), zman, days: [], daily: false });
+        const day = m[`${action}_day_of_week`];
+        if (day == null) weekly.get(k).daily = true; else weekly.get(k).days.push(Number(day));
+      }
+    }
+    // …then lines that run on the same days are read under one "בימים …" heading, in time order.
+    const byDays = new Map();
+    for (const a of [...weekly.values()].sort((x, y) => x.time.localeCompare(y.time))) {
+      const when = a.daily ? 'כל יום' : daysHe(a.days);
+      if (!byDays.has(when)) byDays.set(when, { first: a.daily ? 0 : Math.min(...a.days), acts: [] });
+      byDays.get(when).acts.push(`${a.label} בשעה ${a.time}${a.zman ? ' לפי זמן הלכתי' : ''}`);
+    }
+    const lines = [...byDays.entries()].sort((x, y) => x[1].first - y[1].first).map(([when, g]) => `${when}, ${g.acts.join(', ')}`);
+    const name = first.name && !/^תזמון \d+$/.test(first.name) ? first.name : 'ללא שם';
+    const chan = channels.length === 1 ? `לערוץ ${channels[0]}` : `לערוצים ${channels.slice(0, -1).join(', ')} ו${channels[channels.length - 1]}`;
+    const desc = [`תוכנית ${name}`, chan, ...lines, ...other].join(', ') + (enabled ? '' : ', התוכנית כבויה');
+    items.push({ plan_id: String(first.plan_id), ids, name, enabled, desc });
+  }
+  return items.sort((a, b) => Math.min(...a.ids) - Math.min(...b.ids));
+}
+
+// A dated plan row (חג / שנתי / חד פעמי) as one spoken clause: the row's own readout
+// without the "תזמון … לממסר …" opening, which the plan heading already said.
+function describeDatedHe(row) {
+  const full = describeScheduleHe({ ...row, name: null, is_enabled: true });
+  const cut = full.indexOf(', ');
+  const type = row.repeat_type === 'once' ? 'חד פעמי' : row.repeat_type === 'yearly' ? 'שנתי' : 'לחגים';
+  return cut >= 0 ? `${type}, ${full.slice(cut + 2)}` : full;
+}

@@ -302,3 +302,36 @@ test('planConflicts: weekday exclusion vs a one-time civil action on that weekda
   const hebOnce = { repeat_type: 'once', calendar: 'heb', heb_day: 1, heb_month: 7, time: '10:00', action: 'on' };
   assert.equal(planConflicts([hebOnce], [{ type: 'weekly', days: [1] }]).length, 0); // not checked server-side
 });
+
+test('describePlansHe: a plan is read whole — name, channel, times grouped by days', async () => {
+  const { describePlansHe, daysHe } = await import('../src/services/schedules.js');
+  assert.equal(daysHe([1, 2, 3, 4, 5, 6]), 'בימים ראשון עד שישי');
+  assert.equal(daysHe([1, 2, 3, 4, 5, 6, 7]), 'כל יום');
+  assert.equal(daysHe([1, 3]), 'בימי ראשון ושלישי');
+  assert.equal(daysHe([6]), 'ביום שישי');
+  assert.equal(daysHe([1, 2, 5]), 'בימי ראשון, שני וחמישי');
+  // "יום חול" as on the site: five actions on ראשון–שישי, one כיבוי on all seven days.
+  let id = 100;
+  const row = (day, action, time) => ({
+    id: id++, name: 'יום חול', plan_id: 'abc', relay_id: 9, relay_name: 'בית שני', repeat_type: 'weekly', is_enabled: 1,
+    on_day_of_week: action === 'on' ? day : null, on_time: action === 'on' ? time : null, on_anchor: 'clock',
+    off_day_of_week: action === 'off' ? day : null, off_time: action === 'off' ? time : null, off_anchor: 'clock',
+  });
+  const rows = [];
+  for (const [action, time, days] of [['on', '05:00', 6], ['off', '09:30', 6], ['on', '18:10', 6], ['off', '20:00', 6], ['on', '20:30', 6], ['off', '23:25', 7]]) {
+    for (let d = 1; d <= days; d++) rows.push(row(d, action, time));
+  }
+  const loose = { id: 7, name: 'תזמון 1', plan_id: null, relay_id: 3, relay_name: 'דוד', repeat_type: 'weekly', is_enabled: 1, on_day_of_week: 6, on_time: '14:00', on_anchor: 'clock', off_day_of_week: null, off_time: null };
+  const items = describePlansHe([...rows].reverse().concat(loose));
+  assert.equal(items.length, 2);
+  assert.equal(items[0].plan_id, null); // the older, plan-less row comes first and reads as before
+  assert.match(items[0].desc, /לממסר דוד/);
+  const plan = items[1];
+  assert.equal(plan.plan_id, 'abc');
+  assert.equal(plan.ids.length, 37);
+  assert.equal(plan.desc, 'תוכנית יום חול, לערוץ בית שני, בימים ראשון עד שישי, הדלקה בשעה 05:00, כיבוי בשעה 09:30, הדלקה בשעה 18:10, כיבוי בשעה 20:00, הדלקה בשעה 20:30, כל יום, כיבוי בשעה 23:25');
+  assert.ok(!plan.desc.includes('.'));
+  // two channels, switched off → both named once, and the caller is told it is off
+  const two = describePlansHe(rows.slice(0, 6).flatMap((r) => [{ ...r, is_enabled: 0 }, { ...r, id: r.id + 500, relay_id: 10, relay_name: 'סלון', is_enabled: 0 }]));
+  assert.equal(two[0].desc, 'תוכנית יום חול, לערוצים בית שני וסלון, בימים ראשון עד שישי, הדלקה בשעה 05:00, התוכנית כבויה');
+});

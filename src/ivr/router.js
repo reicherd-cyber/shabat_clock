@@ -10,7 +10,7 @@ import { pendingPhoneAddCode } from '../services/otp.js';
 import { ensureContact } from '../services/contacts.js';
 import { enabledRelaysForUser } from '../services/relays.js';
 import { sendImmediateCommand } from '../services/commands.js';
-import { createSchedule, deleteSchedule, listSchedules, describeScheduleHe, validateScheduleRules } from '../services/schedules.js';
+import { createSchedule, deleteSchedule, deletePlan, listSchedules, describePlansHe, validateScheduleRules } from '../services/schedules.js';
 import { logAction } from '../services/audit.js';
 import { startCall, setCallUser, appendPath, finishCall } from '../services/callLogs.js';
 import { query } from '../db/pool.js';
@@ -431,25 +431,28 @@ async function salesVoicemailDone(session, { hungUp = false } = {}) {
   fetchVoicemailInBackground(ticketId);
 }
 
-// Schedules browser (main menu → תזמונים): plays one schedule and navigates —
-// 1 next, 2 previous (offered only from the 2nd), 3 delete THIS schedule, 4 add.
+// Schedules browser (main menu → תזמונים): plays one PLAN and navigates — the plan
+// as the site shows it (name, channels, its on/off times by days; schedules.js
+// describePlansHe), not one database row at a time. A row outside any plan is one item.
+// 1 next, 2 previous (offered only from the 2nd), 3 delete THIS item (a whole plan), 4 add.
 // The list is refetched on every hop so a delete or a parallel web change is
 // always reflected; the index is clamped when the list shrinks.
 async function schedBrowse(session, message = null) {
   session.state = 'SCHED_BROWSE';
   session.invalidCount = 0;
   const scheds = await listSchedules({ userId: session.userId });
-  session.data.schedList = scheds.map((s) => ({ id: s.id, desc: describeScheduleHe(s) }));
-  if (!scheds.length) {
+  const items = describePlansHe(scheds);
+  session.data.schedList = items.map((p) => ({ plan_id: p.plan_id, ids: p.ids, name: p.name, desc: p.desc }));
+  if (!items.length) {
     return ask([
       ...await speak('ivr.sched_none', {}, 'אין תזמונים במערכת'),
       ...await speak('ivr.sched_browse_empty', {}, 'להוספת תזמון חדש, הקישו 4, לחזרה, הקישו כוכבית'),
     ], { message });
   }
-  if (!(session.data.schedIdx >= 0) || session.data.schedIdx >= scheds.length) session.data.schedIdx = 0;
+  if (!(session.data.schedIdx >= 0) || session.data.schedIdx >= items.length) session.data.schedIdx = 0;
   const i = session.data.schedIdx;
   return ask([
-    { t: `תזמון מספר ${i + 1} מתוך ${scheds.length}, ${session.data.schedList[i].desc},` },
+    { t: `${i + 1} מתוך ${items.length}, ${session.data.schedList[i].desc},` },
     ...await speak('ivr.sched_browse_next', {}, 'לתזמון הבא, הקישו 1'),
     ...(i > 0 ? await speak('ivr.sched_browse_prev', {}, 'לתזמון הקודם, הקישו 2') : []),
     ...await speak('ivr.sched_browse_ops', {}, 'למחיקת תזמון זה, הקישו 3, להוספת תזמון חדש, הקישו 4, לחזרה, הקישו כוכבית'),
@@ -1076,7 +1079,8 @@ ivrRouter.get(['/ivr', '/ivr/:token'], async (req, res, next) => {
           session.data.delSched = list[session.data.schedIdx];
           session.state = 'SCHED_DEL_CONFIRM';
           return res.send(ask([
-            { t: `למחיקת ${session.data.delSched.desc},` },
+            // A plan is deleted whole: say so by name instead of re-reading all of it.
+            { t: session.data.delSched.plan_id ? `למחיקת כל התוכנית ${session.data.delSched.name}, על כל התזמונים שבה,` : `למחיקת ${session.data.delSched.desc},` },
             ...await speak('ivr.sched_del_confirm', {}, 'להקיש 1 לאישור, 2 לביטול'),
           ]));
         }
@@ -1086,8 +1090,17 @@ ivrRouter.get(['/ivr', '/ivr/:token'], async (req, res, next) => {
         if (input === '2') return res.send(await schedBrowse(session));
         if (input !== '1') return res.send(await invalidInput(session));
         // Soft delete (restorable from the admin panel) — never a hard DELETE.
-        await deleteSchedule({ userId: session.userId, scheduleId: session.data.delSched.id, actor: `ivr:${session.userId}` });
-        await logAction({ type: 'ivr', id: session.userId }, 'delete', 'schedule', session.data.delSched.id, { after: { via: 'ivr_menu' } });
+        const del = session.data.delSched;
+        if (del.plan_id) {
+          // The whole plan, as the caller heard it — one soft delete, one log entry.
+          const info = await deletePlan({ userId: session.userId, planId: del.plan_id, actor: `ivr:${session.userId}` });
+          await logAction({ type: 'ivr', id: session.userId }, 'delete', 'schedule', info.first_id, { after: { via: 'ivr_menu', plan_id: info.plan_id, name: info.name, members: info.members } });
+        } else {
+          for (const id of del.ids) {
+            await deleteSchedule({ userId: session.userId, scheduleId: id, actor: `ivr:${session.userId}` });
+            await logAction({ type: 'ivr', id: session.userId }, 'delete', 'schedule', id, { after: { via: 'ivr_menu' } });
+          }
+        }
         await appendPath(session.callLogId, 'sched_deleted');
         await finishCall(session.callLogId, 'schedule');
         return res.send(await schedBrowse(session, await speak('ivr.sched_deleted', {}, 'התזמון נמחק')));
