@@ -356,3 +356,10 @@ test('describePlansHe: a שבת plan is read by its days and its own moments, no
   assert.equal(plan.desc, 'תוכנית שבת קודש, לערוץ היכל, בשבת, הדלקה 100 דקות לפני השקיעה, כיבוי בשעה 23:30, הדלקה 35 דקות לפני הזריחה, כיבוי בשעה 12:00, הדלקה בשעה 12:50');
   assert.ok(!/לחודש|\./.test(plan.desc));
 });
+
+test('speakable: saved prompt text as the line can read it', async () => {
+  const { speakable } = await import('../src/services/ivrCode.js');
+  assert.equal(speakable(' הוֹשָׁבַת, ולא נמחק '), 'הוֹשָׁבַת, ולא נמחק');
+  assert.equal(speakable('שלום {name}. נמחק.', { name: 'דוד' }), 'שלום דוד, נמחק,');
+  assert.equal(speakable(null), '');
+});

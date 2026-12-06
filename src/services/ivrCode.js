@@ -18,3 +18,11 @@ export const isBareNumber = (text) => /^\s*\d+\s*$/.test(String(text ?? ''));
 // What a channel hands to the tree untouched: any bare number or * — a choice,
 // the way back, or the tree's own re-prompt — never a paid routing call.
 export const isMenuKey = (text) => isBareNumber(text) || String(text ?? '').trim() === '*';
+
+// Saved prompt text → what Yemot can read: {placeholders} filled, and no '.' (Yemot
+// treats a dot inside read text as an item separator). Pure.
+export function speakable(text, vars = {}) {
+  let t = String(text ?? '');
+  for (const [k, v] of Object.entries(vars || {})) t = t.replaceAll(`{${k}}`, String(v ?? ''));
+  return t.split('.').join(',').trim();
+}

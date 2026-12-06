@@ -896,7 +896,7 @@ export function Recordings() {
                       disabled={busy || !edit.text.trim()} onClick={saveText}>
                       <Pencil size={14} />שמור טקסט בלבד (ללא הקלטה)
                     </button>
-                    <p className="text-muted text-[11.5px] text-center">שומר את הטקסט לתצוגה ולהקלטה הבאה; לא משנה את מה שנשמע בקו עד ליצירת הקלטה.</p>
+                    <p className="text-muted text-[11.5px] text-center">שומר את הטקסט לתצוגה ולהקלטה הבאה. קטע שיש לו הקלטה לא משתנה עד ליצירת הקלטה חדשה; קטע חדש שעדיין בהקראת טקסט ייקרא מעכשיו בקול הרגיל של הקו לפי הטקסט הזה.</p>
                   </div>
                 </div>
               ) : (

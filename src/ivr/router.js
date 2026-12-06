@@ -12,6 +12,7 @@ import { enabledRelaysForUser } from '../services/relays.js';
 import { sendImmediateCommand } from '../services/commands.js';
 import { createSchedule, updateSchedule, deleteSchedule, deletePlan, setPlanEnabled, listSchedules, describePlansHe, validateScheduleRules } from '../services/schedules.js';
 import { logAction } from '../services/audit.js';
+import { speakable } from '../services/ivrCode.js';
 import { startCall, setCallUser, appendPath, finishCall } from '../services/callLogs.js';
 import { query } from '../db/pool.js';
 import { getText, getSetting } from '../services/settings.js';
@@ -211,9 +212,15 @@ async function speak(key, vars = {}, fallback = null) {
     || await getSetting(`ivr.audio.${base}`);
   if (audio) return [{ f: audio }];
   const text = await getText(key, vars);
+  if (text !== key) return [{ t: text }];
   // getText echoes the key when no settings row exists — newer prompts ship only
-  // as recordings + an inline fallback here, with no seeded text row.
-  return [{ t: text === key && fallback ? fallback : text }];
+  // as recordings + an inline fallback here, with no seeded text row. For those,
+  // the text the admin saved on the recordings page (ivr.audio_text.<key>) is what
+  // the line's own voice reads while there is no recording: correcting a word
+  // there is heard on the next call, without making a recording.
+  const saved = String(await getSetting(`ivr.audio_text.${base}`) || '').trim();
+  if (saved) return [{ t: speakable(saved, vars) }];
+  return [{ t: fallback || text }];
 }
 
 async function mainMenu(session, message = null) {

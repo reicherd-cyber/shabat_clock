@@ -375,10 +375,10 @@ export async function publishDevToProd(key) {
 }
 
 // Save just the prompt's text — no new audio. ivr.audio_text.<key> is the
-// display + the source the neural voice is generated from; the router never
-// reads it at call time (the spoken fallback is ivr.<key>), so this is
-// audio-neutral and safe on production: what a caller hears changes only when a
-// recording is (re)generated. Not dev-scoped for that reason.
+// display + the source the neural voice is generated from. A prompt that HAS a
+// recording, or a seeded ivr.<key> text row, is not affected at call time. A
+// prompt with neither (newer ones) is read from this text by the line's own
+// voice (router.js speak()), so for those a save IS heard on the next call.
 export async function saveRecordingText(key, text) {
   assertKey(key);
   const t = String(text || '').trim();
