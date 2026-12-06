@@ -335,3 +335,24 @@ test('describePlansHe: a plan is read whole — name, channel, times grouped by 
   const two = describePlansHe(rows.slice(0, 6).flatMap((r) => [{ ...r, is_enabled: 0 }, { ...r, id: r.id + 500, relay_id: 10, relay_name: 'סלון', is_enabled: 0 }]));
   assert.equal(two[0].desc, 'תוכנית יום חול, לערוצים בית שני וסלון, בימים ראשון עד שישי, הדלקה בשעה 05:00, התוכנית כבויה');
 });
+
+test('describePlansHe: a שבת plan is read by its days and its own moments, not by the next date', async () => {
+  const { describePlansHe, holidaysHe } = await import('../src/services/schedules.js');
+  assert.equal(holidaysHe('shabbat'), 'בשבת');
+  assert.equal(holidaysHe('shabbat,yom_kippur'), 'בשבת וביום כיפור');
+  assert.equal(holidaysHe('shabbat,rosh_hashana_1,rosh_hashana_2,yom_kippur,sukkot,shemini_atzeret,pesach_1,pesach_7,shavuot'), 'בכל השבתות והחגים');
+  assert.equal(holidaysHe('motzaei_shabbat'), 'במוצאי שבת');
+  let id = 1;
+  const row = (action, time, anchor, off, date) => ({
+    id: id++, name: 'שבת קודש', plan_id: 'sh', relay_id: 4, relay_name: 'היכל', repeat_type: 'holiday', holidays: 'shabbat', is_enabled: 1,
+    on_time: action === 'on' ? time : null, on_anchor: action === 'on' ? anchor : 'clock', on_offset_min: action === 'on' ? off : 0, on_date: action === 'on' ? date : null,
+    off_time: action === 'off' ? time : null, off_anchor: action === 'off' ? anchor : 'clock', off_offset_min: action === 'off' ? off : 0, off_date: action === 'off' ? date : null,
+  });
+  const [plan] = describePlansHe([
+    row('on', '12:50', 'clock', 0, '2026-12-05'), row('off', '12:00', 'clock', 0, '2026-12-05'),
+    row('on', '05:49', 'sunrise', -35, '2026-12-05'), row('off', '23:30', 'clock', 0, '2026-12-04'),
+    row('on', '14:54', 'sunset', -100, '2026-12-04'),
+  ]);
+  assert.equal(plan.desc, 'תוכנית שבת קודש, לערוץ היכל, בשבת, הדלקה 100 דקות לפני השקיעה, כיבוי בשעה 23:30, הדלקה 35 דקות לפני הזריחה, כיבוי בשעה 12:00, הדלקה בשעה 12:50');
+  assert.ok(!/לחודש|\./.test(plan.desc));
+});

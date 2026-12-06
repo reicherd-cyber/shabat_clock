@@ -1054,6 +1054,43 @@ export function daysHe(days) {
   return `בימי ${names.slice(0, -1).join(', ')} ו${names[names.length - 1]}`;
 }
 
+// Halachic times and שבת/חג days as they are SAID (no brackets, no gershayim).
+const ANCHOR_SPOKEN = {
+  alot_early: 'עלות השחר לדעה המוקדמת', alot: 'עלות השחר', misheyakir: 'זמן ציצית ותפילין', sunrise: 'הזריחה',
+  sof_shma_mga: 'סוף זמן קריאת שמע של המגן אברהם', sof_shma: 'סוף זמן קריאת שמע', sof_tfila: 'סוף זמן תפילה',
+  chatzot: 'חצות היום', mincha_gedola: 'מנחה גדולה', mincha_ketana: 'מנחה קטנה', plag_mincha: 'פלג המנחה',
+  candles: 'כניסת השבת', sunset: 'השקיעה', tzeit: 'צאת הכוכבים', tzeit_rt: 'צאת הכוכבים של רבנו תם',
+  shabbat_end: 'צאת השבת', shabbat_end_rt: 'צאת השבת של רבנו תם', chatzot_layla: 'חצות הלילה',
+};
+const HOLIDAY_SPOKEN = {
+  shabbat: 'שבת', rosh_hashana: 'ראש השנה', rosh_hashana_1: 'יום ראשון של ראש השנה', rosh_hashana_2: 'יום שני של ראש השנה',
+  yom_kippur: 'יום כיפור', sukkot: 'חג ראשון של סוכות', shemini_atzeret: 'שמיני עצרת', pesach_1: 'חג ראשון של פסח',
+  pesach_7: 'שביעי של פסח', shavuot: 'שבועות',
+  motzaei_shabbat: 'מוצאי שבת', motzaei_rosh_hashana: 'מוצאי ראש השנה', motzaei_yom_kippur: 'מוצאי יום כיפור',
+  motzaei_sukkot: 'מוצאי חג ראשון של סוכות', motzaei_shemini_atzeret: 'מוצאי שמיני עצרת', motzaei_pesach_1: 'מוצאי חג ראשון של פסח',
+  motzaei_pesach_7: 'מוצאי שביעי של פסח', motzaei_shavuot: 'מוצאי שבועות',
+};
+const HOLIDAY_DAY_KEYS = ['shabbat', 'rosh_hashana_1', 'rosh_hashana_2', 'yom_kippur', 'sukkot', 'shemini_atzeret', 'pesach_1', 'pesach_7', 'shavuot'];
+// "shabbat" → "בשבת" · every day key → "בכל השבתות והחגים" · else the names, in the picker's order
+export function holidaysHe(csv) {
+  const keys = (Array.isArray(csv) ? csv : String(csv || '').split(',')).filter(Boolean)
+    .flatMap((k) => (k === 'rosh_hashana' ? ['rosh_hashana_1', 'rosh_hashana_2'] : [k]));
+  const days = HOLIDAY_DAY_KEYS.filter((k) => keys.includes(k));
+  const rest = keys.filter((k) => !HOLIDAY_DAY_KEYS.includes(k));
+  const names = [...(days.length === HOLIDAY_DAY_KEYS.length ? ['כל השבתות והחגים'] : days.map((k) => HOLIDAY_SPOKEN[k] || k)), ...rest.map((k) => HOLIDAY_SPOKEN[k] || k)];
+  if (!names.length) return 'בשבתות ובחגים';
+  return `ב${names.length > 1 ? `${names.slice(0, -1).join(', ')} וב${names[names.length - 1]}` : names[0]}`;
+}
+// The moment of one side of a row, as said: "בשעה 12:50" · "35 דקות לפני הזריחה" · "בצאת השבת"
+function spokenMoment(time, anchor, offsetMin) {
+  if (!anchor || anchor === 'clock') return `בשעה ${String(time).slice(0, 5)}`;
+  const name = ANCHOR_SPOKEN[anchor] || 'הזמן ההלכתי';
+  const off = Number(offsetMin) || 0;
+  if (!off) return `ב${name}`;
+  const n = Math.abs(off);
+  return `${n === 1 ? 'דקה' : `${n} דקות`} ${off < 0 ? 'לפני' : 'אחרי'} ${name}`;
+}
+
 // listSchedules rows → the items the phone menu walks through, oldest first:
 // [{ plan_id | null, ids: [schedule ids], name, enabled, desc }]
 export function describePlansHe(rows) {
@@ -1079,7 +1116,23 @@ export function describePlansHe(rows) {
     // Weekly actions fold across their days: same action at the same moment → one line.
     const weekly = new Map();
     const other = [];
+    // שבת/חג actions: read by the days they belong to and their own moment ("35 דקות
+    // לפני הזריחה"), never by the next calendar date the row happens to be resolved to.
+    const holiday = new Map();
     for (const m of mine) {
+      if (m.repeat_type === 'holiday') {
+        for (const [action, label] of [['on', 'הדלקה'], ['off', 'כיבוי']]) {
+          const time = m[`${action}_time`];
+          if (!time) continue;
+          const when = holidaysHe(m.holidays);
+          const moment = spokenMoment(time, m[`${action}_anchor`], m[`${action}_offset_min`]);
+          const k = `${when}|${action}|${moment}`;
+          // order within the day: the resolved date (Friday night before Saturday morning), then the clock
+          const date = m[`${action}_date`];
+          if (!holiday.has(k)) holiday.set(k, { when, text: `${label} ${moment}`, order: `${date ? ymdOf(date) : '9999-99-99'} ${hhmm(time)}` });
+        }
+        continue;
+      }
       if (m.repeat_type !== 'weekly') { const d = describeDatedHe(m); if (d && !other.includes(d)) other.push(d); continue; }
       for (const [action, label] of [['on', 'הדלקה'], ['off', 'כיבוי']]) {
         const time = m[`${action}_time`];
@@ -1100,6 +1153,12 @@ export function describePlansHe(rows) {
       byDays.get(when).acts.push(`${a.label} בשעה ${a.time}${a.zman ? ' לפי זמן הלכתי' : ''}`);
     }
     const lines = [...byDays.entries()].sort((x, y) => x[1].first - y[1].first).map(([when, g]) => `${when}, ${g.acts.join(', ')}`);
+    const byHoliday = new Map();
+    for (const a of [...holiday.values()].sort((x, y) => x.order.localeCompare(y.order))) {
+      if (!byHoliday.has(a.when)) byHoliday.set(a.when, []);
+      byHoliday.get(a.when).push(a.text);
+    }
+    for (const [when, acts] of byHoliday) lines.push(`${when}, ${acts.join(', ')}`);
     const name = first.name && !/^תזמון \d+$/.test(first.name) ? first.name : 'ללא שם';
     const chan = channels.length === 1 ? `לערוץ ${channels[0]}` : `לערוצים ${channels.slice(0, -1).join(', ')} ו${channels[channels.length - 1]}`;
     const desc = [`תוכנית ${name}`, chan, ...lines, ...other].join(', ') + (enabled ? '' : ', התוכנית כבויה');
