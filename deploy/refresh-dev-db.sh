@@ -14,7 +14,12 @@
 #      only to the allow-lists in the dev .env (see src/config/sandbox.js)
 #   4. starts the dev server again; it applies dev's own pending migrations on startup
 #
-# Everything done on dev since the previous run is thrown away. Production is only read.
+# Everything done on dev since the previous run is thrown away — EXCEPT the demo line's
+# own recordings (settings ivr.audio_dev.* / ivr.audio_text_dev.* / ivr.audio_voice_dev.*):
+# they exist only on dev, the audio they point at lives on the phone system, and losing
+# them every night undid the admin's work on the recordings page. They are saved before
+# the wipe and put back after the load; dev is the authority for them (production's own
+# stale copies of such rows are dropped from the copy). Production is only read.
 #
 # One-time setup (before the first run)
 #   a. DigitalOcean panel → the MySQL cluster → "Users & Databases": add a database
@@ -94,6 +99,18 @@ mysqldump --defaults-extra-file="$WORK/prod.cnf" "${DUMP_FLAGS[@]}" "$PROD_DB" >
 tail -n 5 "$WORK/dump.sql" | grep -q 'Dump completed' || { echo "!! the dump is incomplete — dev left untouched"; exit 1; }
 echo "    $(du -h "$WORK/dump.sql" | cut -f1)"
 
+# The demo line's recordings, as dev has them now (see the header). A dev database with
+# no settings table yet (first run) simply has nothing to keep.
+KEEP_WHERE="setting_key LIKE 'ivr.audio\_dev.%' OR setting_key LIKE 'ivr.audio\_text\_dev.%' OR setting_key LIKE 'ivr.audio\_voice\_dev.%'"
+KEEP_FLAGS=(--no-create-info --replace --skip-triggers --no-tablespaces --skip-lock-tables --skip-comments --compact)
+mysqldump --help 2>/dev/null | grep -q -- '--set-gtid-purged' && KEEP_FLAGS+=(--set-gtid-purged=OFF)
+mysqldump --help 2>/dev/null | grep -q -- '--column-statistics' && KEEP_FLAGS+=(--column-statistics=0)
+if mysqldump --defaults-extra-file="$WORK/dev.cnf" "${KEEP_FLAGS[@]}" --where="$KEEP_WHERE" "$DEV_DB" settings > "$WORK/keep.sql" 2>/dev/null; then
+  echo "==> Keeping the demo line's recordings ($(grep -c 'REPLACE INTO' "$WORK/keep.sql" || true) statement(s))"
+else
+  echo "    (no dev settings to keep)"; : > "$WORK/keep.sql"
+fi
+
 echo "==> Stopping $PM2_NAME"
 pm2 stop "$PM2_NAME" >/dev/null 2>&1 || echo "    (was not running)"
 
@@ -108,6 +125,10 @@ mysql --defaults-extra-file="$WORK/dev.cnf" "$DEV_DB" < "$WORK/drop.sql"
 
 echo "==> Loading the copy"
 mysql --defaults-extra-file="$WORK/dev.cnf" "$DEV_DB" < "$WORK/dump.sql"
+
+echo "==> Restoring the demo line's recordings"
+mysql --defaults-extra-file="$WORK/dev.cnf" "$DEV_DB" -e "DELETE FROM settings WHERE $KEEP_WHERE"
+[ -s "$WORK/keep.sql" ] && mysql --defaults-extra-file="$WORK/dev.cnf" "$DEV_DB" < "$WORK/keep.sql"
 
 echo "==> Stamping the copy ($MARKER)"
 STAMP="$(date -u +%FT%TZ)"
