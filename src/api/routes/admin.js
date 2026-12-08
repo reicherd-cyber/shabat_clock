@@ -22,7 +22,7 @@ const cleanLanIp = (transport, ip) => {
 import { createUser, getUser, setPin, bcryptHash, setUserEmailAdmin } from '../../services/users.js';
 import { createOrder, addPayment, leadForUser } from '../../services/crm.js';
 import { buildCatalog, priceOrder } from '../../services/catalog.js';
-import { cardcomStatus, ensurePayToken, createManualDocument, MANUAL_DOC_METHODS } from '../../services/cardcom.js';
+import { cardcomStatus, ensurePayToken, createManualDocument, createProformaDocument, orderWithLead, MANUAL_DOC_METHODS } from '../../services/cardcom.js';
 import { contactCard } from '../../services/contactCard.js';
 import { ensureContact } from '../../services/contacts.js';
 import { bridgeCall, callMode } from '../../services/outboundCall.js';
@@ -1986,7 +1986,7 @@ adminRouter.get('/crm/orders', async (req, res, next) => {
     // The payment state is filtered in SQL and the totals come from their own
     // aggregate: filtering and summing the 500 newest rows in JS silently dropped
     // older unpaid orders and understated what is owed.
-    const base = `SELECT o.id, o.lead_id, o.description, o.amount, o.status, o.created_at, o.pay_pref, l.name AS lead_name, l.phone AS lead_phone,
+    const base = `SELECT o.id, o.lead_id, o.description, o.amount, o.status, o.created_at, o.pay_pref, o.proforma_number, o.proforma_url, l.name AS lead_name, l.phone AS lead_phone,
               COALESCE((SELECT SUM(p.amount) FROM crm_payments p WHERE p.order_id = o.id AND p.deleted_at IS NULL), 0) AS paid
          FROM crm_orders o JOIN crm_leads l ON l.id = o.lead_id
         WHERE ${where.join(' AND ')}`;
@@ -2224,6 +2224,66 @@ adminRouter.post('/crm/payments/:id/send-invoice', requireWrite, async (req, res
       html: buildEmailHtml(bodyHtml, { assetBase }), kind: 'other', userId: p.user_id || null, adminId: req.auth?.adminId ?? null, ref: `invoice:${p.doc_number}`, from,
     });
     audit(req, 'crm_invoice_send', 'crm_payment', p.id, { after: { email: to, doc_number: p.doc_number } });
+    res.json({ sent: true, to });
+  } catch (e) { next(e); }
+});
+
+// Issue a proforma (חשבון עסקה) for what is still due on an order — a Cardcom
+// document asking for payment, before any payment. Not sent by itself: the office
+// sends it from the order card (email / WhatsApp / link). Issuing again replaces
+// the one shown on the order (Cardcom keeps both). One at a time per order.
+adminRouter.post('/crm/orders/:id/proforma', requireWrite, async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const r = await withNamedLock(`crm_proforma_${id}`, 0, async () => {
+      const doc = await createProformaDocument({ orderId: id });
+      try {
+        await query('UPDATE crm_orders SET proforma_number = ?, proforma_url = ?, proforma_amount = ?, proforma_at = UTC_TIMESTAMP() WHERE id = ?',
+          [doc.doc_number, doc.doc_url, doc.amount, id]);
+      } catch (e) {
+        console.error(`[cardcom] proforma ${doc.doc_number} issued for order ${id} but not saved: ${e.message}`);
+        audit(req, 'crm_order_proforma', 'crm_order', id, { after: { doc_number: doc.doc_number, amount: doc.amount, mode: doc.mode, saved: false } });
+        throw new ApiError(500, 'PROFORMA_NOT_SAVED', `חשבון עסקה ${doc.doc_number} הופק בקארדקום אבל לא נשמר כאן.`);
+      }
+      audit(req, 'crm_order_proforma', 'crm_order', id, { after: { doc_number: doc.doc_number, amount: doc.amount, mode: doc.mode } });
+      return doc;
+    });
+    if (!r.locked) throw errors.validation('חשבון העסקה כבר בהפקה — המתינו לסיום');
+    res.status(201).json({ proforma_number: r.value.doc_number, proforma_url: r.value.doc_url, proforma_amount: r.value.amount });
+  } catch (e) { next(e); }
+});
+
+// Email an order's proforma to the customer (Zimna sender, logged in the email
+// log), with the card pay link when the order can still be paid. The address and
+// the name default to the order's own invoice details, else the sales card's.
+adminRouter.post('/crm/orders/:id/send-proforma', requireWrite, async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const found = await orderWithLead('o.id = ?', id);
+    if (!found) throw errors.notFound();
+    const [o] = await query('SELECT proforma_number, proforma_url, proforma_amount FROM crm_orders WHERE id = ?', [id]);
+    if (!o?.proforma_url) throw errors.validation('להזמנה הזאת אין חשבון עסקה');
+    const { lead, order, due } = found; // lead = the invoice party (order billing over the card)
+    const to = String(req.body?.email || lead.email || '').trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) throw errors.validation('כתובת אימייל לא תקינה', { email: 'invalid' });
+    const esc = (t) => String(t).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+    const amount = Number(o.proforma_amount).toLocaleString('he-IL');
+    const name = lead.name || 'לקוח';
+    const btn = (href, label, bg) => `<p><a href="${esc(href)}" style="display:inline-block;background:${bg};color:#ffffff;text-decoration:none;border-radius:999px;padding:10px 22px;font-weight:bold">${label}</a></p>`;
+    const canPay = order.status !== 'cancelled' && due > 0 && (await cardcomStatus()).configured;
+    const payUrl = canPay ? `${req.protocol}://${req.get('host')}/pay/${await ensurePayToken(id)}` : null;
+    const bodyHtml = `<p>שלום ${esc(name)},</p><p>מצורף חשבון עסקה מספר <b>${o.proforma_number}</b> על סך <b>₪${amount}</b>.</p>`
+      + btn(o.proforma_url, 'לצפייה בחשבון העסקה', '#2E4D56')
+      + (payUrl ? `<p>לתשלום מאובטח בכרטיס אשראי:</p>${btn(payUrl, 'לתשלום', '#006e00')}` : '')
+      + '<p>חשבונית מס-קבלה תישלח לאחר התשלום.</p><p>תודה שבחרתם בזימנא.</p>';
+    const from = String(await getSetting('email.broadcast_from', 'זימנא <noreply@zimna.co.il>')).trim();
+    const assetBase = String(await getSetting('email.asset_base', '')).trim() || `${req.protocol}://${req.get('host')}`;
+    await sendEmail({
+      to, subject: `חשבון עסקה ${o.proforma_number} — זימנא`,
+      text: `שלום ${name},\nחשבון עסקה מספר ${o.proforma_number} על סך ₪${amount}:\n${o.proforma_url}${payUrl ? `\n\nלתשלום בכרטיס אשראי:\n${payUrl}` : ''}\n\nחשבונית מס-קבלה תישלח לאחר התשלום.\n\nזימנא`,
+      html: buildEmailHtml(bodyHtml, { assetBase }), kind: 'other', userId: lead.user_id || null, adminId: req.auth?.adminId ?? null, ref: `proforma:${o.proforma_number}`, from,
+    });
+    audit(req, 'crm_proforma_send', 'crm_order', id, { after: { email: to, doc_number: o.proforma_number } });
     res.json({ sent: true, to });
   } catch (e) { next(e); }
 });

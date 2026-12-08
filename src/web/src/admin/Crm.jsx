@@ -78,11 +78,16 @@ export function Crm() {
   };
   // An invoice can be issued here for cash and bank transfer (a card pays through the pay link).
   const canInvoice = (m) => cardcom.configured && (m === 'cash' || m === 'transfer' || m === 'bit');
-  const [sendInv, setSendInv] = useState(null); // { payment, email, sent, copied } — send an existing invoice
+  // Send an existing document to the customer: { doc: { title, what, number, url, endpoint }, email, sent, copied }
+  // — a payment's invoice, or an order's proforma (חשבון עסקה).
+  const [sendInv, setSendInv] = useState(null);
+  const invoiceDoc = (p) => ({ title: 'חשבונית', what: 'חשבונית מס-קבלה', number: p.doc_number, url: p.doc_url, endpoint: `/crm/payments/${p.id}/send-invoice` });
+  const proformaDoc = (o) => ({ title: 'חשבון עסקה', what: 'חשבון עסקה', number: o.proforma_number, url: o.proforma_url, endpoint: `/crm/orders/${o.id}/send-proforma` });
+  const [proforma, setProforma] = useState(null); // order awaiting the 'issue a proforma' confirmation
   const [issueInv, setIssueInv] = useState(null); // payment pending 'issue invoice now' confirmation
   // wa.me wants an international number without + or leading zero.
   const waNumber = (phone) => { const d = String(phone || '').split(',')[0].replace(/\D/g, ''); return d.startsWith('0') ? `972${d.slice(1)}` : d; };
-  const invoiceText = (p) => `שלום, מצורפת חשבונית מס-קבלה מספר ${p.doc_number} מזימנא: ${p.doc_url}`;
+  const docText = (d) => `שלום, ${d.what === 'חשבון עסקה' ? 'מצורף' : 'מצורפת'} ${d.what} מספר ${d.number} מזימנא: ${d.url}`;
 
   // Order form helpers: quantities per catalog key; the total is display-only — the
   // server prices the order from the keys.
@@ -350,7 +355,7 @@ export function Crm() {
                           </a>
                         )}
                         {p.doc_url && (
-                          <button type="button" title="שליחת החשבונית ללקוח" onClick={() => { setError(null); setSendInv({ payment: p, email: orderBilling(o)?.email || open.email || '', sent: null, copied: false }); }}
+                          <button type="button" title="שליחת החשבונית ללקוח" onClick={() => { setError(null); setSendInv({ doc: invoiceDoc(p), email: orderBilling(o)?.email || open.email || '', sent: null, copied: false }); }}
                             className="inline-flex items-center gap-1 text-xs font-semibold rounded-full border border-accent text-accent px-2.5 py-1 hover:bg-surface2 cursor-pointer">
                             <Send size={12} />שלח
                           </button>
@@ -374,12 +379,30 @@ export function Crm() {
                         </button>
                       </div>
                     ))}
-                    <div className="flex items-center gap-2 text-sm">
+                    {o.proforma_url && o.status !== 'cancelled' && (
+                      <div className="flex items-center gap-2 flex-wrap text-sm">
+                        <a href={o.proforma_url} target="_blank" rel="noreferrer" title="פתיחת חשבון העסקה (PDF)"
+                          className="inline-flex items-center gap-1 text-xs font-semibold rounded-full border border-accent text-accent px-2.5 py-1 hover:bg-surface2">
+                          <FileText size={12} />חשבון עסקה {o.proforma_number}
+                        </a>
+                        <span className="text-muted text-xs">{ils(o.proforma_amount)} · {fmtD(o.proforma_at)}</span>
+                        <button type="button" title="שליחת חשבון העסקה ללקוח" onClick={() => { setError(null); setSendInv({ doc: proformaDoc(o), email: orderBilling(o)?.email || open.email || '', sent: null, copied: false }); }}
+                          className="inline-flex items-center gap-1 text-xs font-semibold rounded-full border border-accent text-accent px-2.5 py-1 hover:bg-surface2 cursor-pointer">
+                          <Send size={12} />שלח
+                        </button>
+                      </div>
+                    )}
+                    <div className="flex items-center gap-2 text-sm flex-wrap">
                       {left > 0 && o.status !== 'cancelled'
                         ? <b style={{ color: '#e11d48' }}>נותר לתשלום: {ils(left)}</b>
                         : o.status !== 'cancelled' && <b style={{ color: '#006e00' }}>שולם במלואו ✓</b>}
                       {o.status !== 'cancelled' && left > 0 && cardcom.configured && (
-                        <Button variant="ghost" className="!px-2 !py-0.5 text-xs ms-auto" disabled={busy} onClick={() => showPayLink(o.id)}>
+                        <Button variant="ghost" className="!px-2 !py-0.5 text-xs ms-auto" disabled={busy} onClick={() => { setError(null); setProforma({ ...o, left }); }}>
+                          <span className="inline-flex items-center gap-1"><FileText size={12} />חשבון עסקה</span>
+                        </Button>
+                      )}
+                      {o.status !== 'cancelled' && left > 0 && cardcom.configured && (
+                        <Button variant="ghost" className="!px-2 !py-0.5 text-xs" disabled={busy} onClick={() => showPayLink(o.id)}>
                           <span className="inline-flex items-center gap-1"><Link2 size={12} />קישור לתשלום בכרטיס</span>
                         </Button>
                       )}
@@ -572,8 +595,8 @@ export function Crm() {
         )}
       </Modal>
 
-      {/* שליחת חשבונית קיימת ללקוח */}
-      <Modal open={!!sendInv} onClose={() => setSendInv(null)} title={sendInv ? `שליחת חשבונית ${sendInv.payment.doc_number}` : ''}>
+      {/* שליחת מסמך קיים ללקוח — חשבונית או חשבון עסקה */}
+      <Modal open={!!sendInv} onClose={() => setSendInv(null)} title={sendInv ? `שליחת ${sendInv.doc.title} ${sendInv.doc.number}` : ''}>
         {sendInv && (
           <div className="space-y-3">
             <div className="space-y-1.5">
@@ -582,7 +605,7 @@ export function Crm() {
                 <Input type="email" dir="ltr" placeholder="כתובת האימייל של הלקוח" value={sendInv.email}
                   onChange={(e) => setSendInv({ ...sendInv, email: e.target.value, sent: null })} />
                 <Button disabled={busy || !sendInv.email.trim()} onClick={() => run(async () => {
-                  const r = await adminApi.post(`/crm/payments/${sendInv.payment.id}/send-invoice`, { email: sendInv.email.trim() });
+                  const r = await adminApi.post(sendInv.doc.endpoint, { email: sendInv.email.trim() });
                   setSendInv((s) => (s ? { ...s, sent: r.to } : s));
                 })}>שלח</Button>
               </div>
@@ -590,18 +613,41 @@ export function Crm() {
             </div>
             <div className="flex gap-2 flex-wrap">
               {waNumber(open?.phone) && (
-                <a href={`https://wa.me/${waNumber(open.phone)}?text=${encodeURIComponent(invoiceText(sendInv.payment))}`} target="_blank" rel="noreferrer"
+                <a href={`https://wa.me/${waNumber(open.phone)}?text=${encodeURIComponent(docText(sendInv.doc))}`} target="_blank" rel="noreferrer"
                   className="inline-flex items-center gap-1.5 text-sm rounded-[10px] border border-line px-3 py-2 hover:bg-surface2">
                   <MessageCircle size={15} />פתח בוואטסאפ
                 </a>
               )}
               <button type="button" className="inline-flex items-center gap-1.5 text-sm rounded-[10px] border border-line px-3 py-2 hover:bg-surface2 cursor-pointer"
-                onClick={async () => { try { await navigator.clipboard.writeText(sendInv.payment.doc_url); setSendInv({ ...sendInv, copied: true }); } catch { /* ignore */ } }}>
+                onClick={async () => { try { await navigator.clipboard.writeText(sendInv.doc.url); setSendInv({ ...sendInv, copied: true }); } catch { /* ignore */ } }}>
                 {sendInv.copied ? <Check size={15} /> : <Copy size={15} />}{sendInv.copied ? 'הקישור הועתק' : 'העתק קישור'}
               </button>
             </div>
             <p className="text-xs text-muted">וואטסאפ נפתח עם הודעה מוכנה למספר של הלקוח — השליחה עצמה בלחיצה שלכם.</p>
             <ErrorNote error={error} />
+          </div>
+        )}
+      </Modal>
+
+      {/* הפקת חשבון עסקה להזמנה — לפני תשלום */}
+      <Modal open={!!proforma} onClose={() => setProforma(null)} title="להפיק חשבון עסקה?">
+        {proforma && (
+          <div className="space-y-3">
+            <p className="text-sm">יופק בקארדקום חשבון עסקה על היתרה לתשלום, <b>{ils(proforma.left)}</b>, עבור ״{proforma.description}״.</p>
+            <p className="text-sm text-muted">חשבון עסקה הוא בקשה לתשלום ואינו חשבונית מס — חשבונית מס-קבלה מופקת כרגיל כשהתשלום נרשם. המסמך לא נשלח ללקוח מעצמו: אחרי ההפקה שולחים אותו מכאן בלחיצה על ״שלח״.</p>
+            {proforma.proforma_number && (
+              <p className="text-sm rounded-[10px] bg-[#FEF4D6] text-[#92400E] px-3 py-2">להזמנה כבר הופק חשבון עסקה {proforma.proforma_number}. הפקה נוספת תציג כאן את החדש; הקודם נשאר בקארדקום.</p>
+            )}
+            {cardcom.mode !== 'live' && <p className="text-xs text-muted">מסוף בדיקות — המסמך יופק בסביבת הבדיקות של קארדקום.</p>}
+            <ErrorNote error={error} />
+            <div className="flex gap-2">
+              <Button disabled={busy} onClick={() => run(async () => {
+                await adminApi.post(`/crm/orders/${proforma.id}/proforma`);
+                setProforma(null);
+                await reopen();
+              })}>{busy ? 'מפיק…' : 'כן, הפק'}</Button>
+              <Button variant="ghost" onClick={() => setProforma(null)}>ביטול</Button>
+            </div>
           </div>
         )}
       </Modal>

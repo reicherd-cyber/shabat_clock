@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 // cardcom.js imports the DB pool; these tests touch only its pure helpers.
 process.env.DATABASE_URL ||= 'mysql://u:p@localhost:3306/x';
-const { modeFor, credsFor, productsFor, documentFor, lpStatus, paidFields, DOC_TYPE } = await import('../src/services/cardcom.js');
+const { modeFor, credsFor, productsFor, documentFor, proformaDocumentFor, lpStatus, paidFields, DOC_TYPE, PROFORMA_DOC_TYPE } = await import('../src/services/cardcom.js');
 
 const ITEMS = JSON.stringify([
   { key: 'c2-install', label: 'שעון שבת חכם — 2 ערוצים כולל התקנה', qty: 1, unit: 2000, total: 2000 },
@@ -115,4 +115,21 @@ test('clampPayments: 12 unless the setting names a whole number Cardcom accepts 
   assert.equal(clampPayments('0'), 12);
   assert.equal(clampPayments('2.5'), 12);
   assert.equal(clampPayments('abc'), 12);
+});
+
+test('proformaDocumentFor: whole order due → a proforma with the real lines, never e-mailed by Cardcom', () => {
+  const d = proformaDocumentFor({ name: 'דוד', email: 'a@b.co', tax_id: '512345678' }, ORDER, 5600);
+  assert.equal(d.DocumentTypeToCreate, PROFORMA_DOC_TYPE);
+  assert.notEqual(PROFORMA_DOC_TYPE, DOC_TYPE);
+  assert.equal(d.IsSendByEmail, false);
+  assert.equal(d.Name, 'דוד');
+  assert.deepEqual(d.Products.map((l) => [l.UnitCost, l.Quantity]), [[2000, 1], [1800, 2]]);
+});
+
+test('proformaDocumentFor: part already paid → one line for exactly the balance', () => {
+  const d = proformaDocumentFor({ name: 'דוד' }, ORDER, 1600);
+  assert.equal(d.Products.length, 1);
+  assert.equal(d.Products[0].UnitCost, 1600);
+  assert.equal(d.Products[0].Quantity, 1);
+  assert.match(d.Products[0].Description, /יתרה לתשלום על הזמנה 7/);
 });

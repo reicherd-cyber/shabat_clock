@@ -72,6 +72,11 @@ function OrderRow({ o, first, card, onPay, busy }) {
         <span>סה״כ <b dir="ltr">{ils(o.amount)}</b></span>
         {o.paid > 0 && <span>שולם <b dir="ltr" style={{ color: '#006e00' }}>{ils(o.paid)}</b></span>}
         {!cancelled && o.due > 0 && <span>לתשלום <b dir="ltr" style={{ color: '#e11d48' }}>{ils(o.due)}</b></span>}
+        {o.proforma && (
+          <a href={o.proforma.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-accent-dk hover:underline whitespace-nowrap">
+            <FileText size={14} />חשבון עסקה{o.proforma.number ? ` ${o.proforma.number}` : ''}
+          </a>
+        )}
         {o.invoices.map((d, i) => (
           <a key={i} href={d.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-accent-dk hover:underline whitespace-nowrap">
             <FileText size={14} />חשבונית{d.number ? ` ${d.number}` : ''}

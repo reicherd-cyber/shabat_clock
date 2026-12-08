@@ -13,7 +13,7 @@
 // says nothing, so dev can only ever be test.
 import crypto from 'node:crypto';
 import { query, withTransaction, withNamedLock } from '../db/pool.js';
-import { errors } from '../config/errors.js';
+import { errors, ApiError } from '../config/errors.js';
 import { localParts } from './time.js';
 import { getSetting } from './settings.js';
 import { invoiceParty, parseBilling } from './orderBilling.js';
@@ -29,6 +29,7 @@ const FRESH_REUSE_SEC = 30;
 // followed by a good one on the same page must still be recorded. Re-verified for a day.
 const RECHECK_FAILED_MS = 24 * 3600 * 1000;
 export const DOC_TYPE = 'TaxInvoiceAndReceipt'; // חשבונית מס-קבלה
+export const PROFORMA_DOC_TYPE = 'ProformaInvoice'; // חשבון עסקה — a request to pay, before any payment
 // Non-card payments we can issue an invoice for, and how the payment line reads.
 export const MANUAL_DOC_METHODS = { cash: 'מזומן', transfer: 'העברה בנקאית', bit: 'ביט' };
 
@@ -83,6 +84,19 @@ export function documentFor(lead, products) {
   const mobile = String(lead.phone || '').split(',')[0].replace(/[^\d+]/g, '');
   if (mobile) doc.Mobile = mobile.slice(0, 15);
   return doc;
+}
+
+// The proforma (חשבון עסקה) for what is still due on an order. Whole order still
+// due → its real lines; part already paid → one line for the balance. It is NOT
+// e-mailed by Cardcom: the office sends it when it chooses (admin "שלח").
+export function proformaDocumentFor(lead, order, due) {
+  const amt = round2(due);
+  const full = Math.abs(amt - round2(order.amount)) < 0.005;
+  const what = String(order.description || '').slice(0, 180);
+  const products = full
+    ? productsFor(order, amt)
+    : [{ Description: `יתרה לתשלום על הזמנה ${order.id}${what ? ` — ${what}` : ''}`.slice(0, 250), UnitCost: amt, Quantity: 1 }];
+  return { ...documentFor(lead, products), DocumentTypeToCreate: PROFORMA_DOC_TYPE, IsSendByEmail: false };
 }
 
 // Classify a GetLpResult answer: 'paid' | 'paid_other' | 'pending' | 'failed'. Paid
@@ -337,6 +351,30 @@ export async function sweepPending({ budgetMs = 40_000 } = {}) {
     if (Date.now() > until) break;
     try { await settle(r.id); } catch (e) { console.warn(`[cardcom] sweep tx ${r.id}: ${e.message}`); }
   }
+}
+
+// Issue a proforma (חשבון עסקה) for the order's open balance. Throws a validation
+// error when Cardcom refuses; an unanswered request surfaces as CARDCOM_UNKNOWN —
+// the document may exist (a second proforma is harmless, but the office should know).
+export async function createProformaDocument({ orderId }) {
+  const found = await orderWithLead('o.id = ?', Number(orderId));
+  if (!found) throw errors.notFound();
+  const { order, lead, due } = found;
+  if (order.status === 'cancelled') throw errors.validation('ההזמנה בוטלה');
+  if (!(due > 0)) throw errors.validation('ההזמנה כבר שולמה במלואה — אין יתרה לחשבון עסקה');
+  const c = await creds();
+  if (!c.apiPassword) throw errors.validation('חסרה סיסמת API של קארדקום — נדרשת להפקת מסמכים');
+  let res;
+  try {
+    res = await post('Documents/CreateDocument', { ApiName: c.apiName, ApiPassword: c.apiPassword, Document: proformaDocumentFor(lead, order, due) });
+  } catch (e) {
+    console.error(`[cardcom] proforma outcome unknown for order ${order.id}: ${e.message}`);
+    throw new ApiError(502, 'CARDCOM_UNKNOWN', 'קארדקום לא ענה ולא ידוע אם חשבון העסקה הופק. בדקו בקארדקום לפני הפקה חוזרת.');
+  }
+  if (Number(res.ResponseCode) !== 0 || !res.DocumentNumber) {
+    throw errors.validation(`קארדקום דחה את הפקת חשבון העסקה: ${res.Description || res.ResponseCode}`);
+  }
+  return { doc_type: res.DocumentType || PROFORMA_DOC_TYPE, doc_number: Number(res.DocumentNumber), doc_url: res.DocumentUrl || null, amount: due, mode: c.mode };
 }
 
 // Issue the invoice for a payment that did NOT go through a card: cash or bank
