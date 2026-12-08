@@ -40,18 +40,25 @@ const scopeKeys = (scope, key) => (scope === 'dev'
   ? { audio: `ivr.audio_dev.${key}`, text: `ivr.audio_text_dev.${key}`, voice: `ivr.audio_voice_dev.${key}` }
   : { audio: `ivr.audio.${key}`, text: `ivr.audio_text.${key}`, voice: `ivr.audio_voice.${key}` });
 
+// One cap for a prompt's text wherever it is saved — production refuses a longer
+// one at publish time, so a longer demo text would be a take that cannot go live.
+const MAX_TEXT = 500;
+
 const yemotToken = () => {
   const token = env.otpYemot.token;
   if (!token) throw errors.validation('OTP_YEMOT_TOKEN אינו מוגדר בשרת');
   return token;
 };
 
+// The text production shows for a prompt: the saved one, else the manifest's original.
+const prodTextOf = async (key) => (await getSetting(`ivr.audio_text.${key}`)) || manifest().texts[key] || '';
+
 export async function listRecordings() {
   const { voice, texts, files, retired = {} } = manifest();
   const rows = [];
   for (const [key, file] of Object.entries(files)) {
     const devAudio = await getSetting(`ivr.audio_dev.${key}`);
-    const prodText = (await getSetting(`ivr.audio_text.${key}`)) || texts[key] || '';
+    const prodText = await prodTextOf(key);
     const devText = (await getSetting(`ivr.audio_text_dev.${key}`)) || '';
     rows.push({
       key,
@@ -281,6 +288,7 @@ export function savePendingFromUpload(key, buf, { text } = {}) {
   assertKey(key, files);
   if (!buf || buf.length < 2000) throw errors.validation('ההקלטה ריקה או קצרה מדי — נסו שוב');
   if (buf.length > 20 * 1024 * 1024) throw errors.validation('ההקלטה ארוכה מדי');
+  if (String(text || '').trim().length > MAX_TEXT) throw errors.validation(`הטקסט ארוך מדי (עד ${MAX_TEXT} תווים)`);
 
   mkdirSync(workDir, { recursive: true });
   mkdirSync(pendingDir, { recursive: true });
@@ -322,6 +330,7 @@ export async function uploadPendingRecording(key, { text } = {}) {
   // Self recordings: the display text is documentation, not the audio source —
   // the freshest edit wins.
   if (String(text || '').trim()) meta.text = String(text).trim();
+  if (String(meta.text || '').length > MAX_TEXT) throw errors.validation(`הטקסט ארוך מדי (עד ${MAX_TEXT} תווים)`);
 
   // Dev save (staging/local): write the parallel dev copy only — production is
   // untouched until a "publish". No prod backup is taken (nothing live changed).
@@ -378,7 +387,14 @@ export async function publishDevToProd(key, { adminId = null } = {}) {
   if (!DEV_SCOPE) return putTakeLive(key, take);
 
   const remote = await publishOnProduction(key, take, adminId);
-  await putSettings(liveSettings(key, file, take));
+  // Production is done. The copy into dev's own database is a convenience (the
+  // nightly refresh brings the same rows anyway) — its failure must not read as a
+  // failed publish and invite a second one.
+  try {
+    await putSettings(liveSettings(key, file, take));
+  } catch (e) {
+    console.error(`[recordings] published ${key} to production, dev mirror failed:`, e.message);
+  }
   return { ...remote, key, file, scope: 'prod', dev: null };
 }
 
@@ -405,8 +421,13 @@ async function putTakeLive(key, take) {
   let hasBackup = existsSync(backupWav(key));
   if (take.devFile) {
     const wavBuf = await downloadYemotWav(take.devFile);
-    hasBackup = await snapshotCurrent(key);
-    await uploadWavToYemot(file, wavBuf);
+    // Already live (a publish repeated after a lost answer)? Then leave the file
+    // and, above all, the undo snapshot alone — it still holds the version before.
+    const liveBuf = await downloadYemotWav(file).catch(() => null);
+    if (!liveBuf || !liveBuf.equals(wavBuf)) {
+      hasBackup = await snapshotCurrent(key);
+      await uploadWavToYemot(file, wavBuf);
+    }
   }
   await putSettings(liveSettings(key, file, take));
   return {
@@ -433,11 +454,19 @@ async function publishOnProduction(key, take, adminId) {
       signal: AbortSignal.timeout(90_000),
     });
   } catch (e) {
-    throw errors.validation(`אין קשר לשרת הפרודקשן — דבר לא פורסם (${e.message})`);
+    // Refused outright = nothing happened. Anything else (timeout, dropped
+    // connection) may have reached production, which finishes on its own.
+    const refused = e.cause?.code === 'ECONNREFUSED';
+    throw errors.validation(refused
+      ? 'אין קשר לשרת הפרודקשן — דבר לא פורסם'
+      : `לא התקבלה תשובה משרת הפרודקשן (${e.message}) — ייתכן שהפרסום הושלם. בדקו בעמוד ההקלטות של הפרודקשן; פרסום חוזר אינו מזיק`);
   }
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok || body.key !== key) {
-    throw errors.validation(`הפרסום לפרודקשן נכשל: ${body.error?.message || `HTTP ${res.status}`}`);
+  const body = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw errors.validation(`הפרסום לפרודקשן נכשל: ${body?.error?.message || `HTTP ${res.status}`}`);
+  }
+  if (body?.key !== key) {
+    throw errors.validation('התקבלה תשובה לא ברורה משרת הפרודקשן — ייתכן שהפרסום הושלם. בדקו בעמוד ההקלטות של הפרודקשן; פרסום חוזר אינו מזיק');
   }
   return body;
 }
@@ -450,7 +479,7 @@ export async function receivePublishedRecording({ key, dev_file: devFile, text, 
   const file = assertKey(key, files);
   if (!file) throw errors.validation('הקלטה לא מוכרת');
   const t = String(text || '').trim();
-  if (t.length > 500) throw errors.validation('הטקסט ארוך מדי (עד 500 תווים)');
+  if (t.length > MAX_TEXT) throw errors.validation(`הטקסט ארוך מדי (עד ${MAX_TEXT} תווים)`);
   if (!devFile) { // text only
     if (!t) throw errors.validation('אין מה לפרסם');
     return putTakeLive(key, { devFile: null, text: t, voice: null });
@@ -469,12 +498,19 @@ export async function receivePublishedRecording({ key, dev_file: devFile, text, 
 export async function saveRecordingText(key, text) {
   assertKey(key);
   const t = String(text || '').trim();
-  if (!t || t.length > 500) throw errors.validation('נדרש טקסט (עד 500 תווים)');
+  if (!t || t.length > MAX_TEXT) throw errors.validation(`נדרש טקסט (עד ${MAX_TEXT} תווים)`);
   // On dev the text is part of the demo version: kept across the nightly refresh
   // and sent to production by a publish, together with the recording if there is one.
   if (DEV_SCOPE) {
-    await putSettings([{ setting_key: `ivr.audio_text_dev.${key}`, setting_value: t }]);
     const devAudio = await getSetting(`ivr.audio_dev.${key}`);
+    // The same wording production already has, and no demo recording: nothing to
+    // publish. Storing it anyway would leave a hidden row that turns into a stale
+    // "demo text" the day production's wording changes.
+    if (!devAudio && t === await prodTextOf(key)) {
+      await putSettings([{ setting_key: `ivr.audio_text_dev.${key}`, setting_value: '' }]);
+      return { key, text: t, scope: 'dev', dev: null };
+    }
+    await putSettings([{ setting_key: `ivr.audio_text_dev.${key}`, setting_value: t }]);
     return {
       key, text: t, scope: 'dev',
       dev: { file: devAudio || null, text: t, voice: devAudio ? ((await getSetting(`ivr.audio_voice_dev.${key}`)) || manifest().voice) : null },
@@ -490,7 +526,11 @@ export async function publishAllDevToProd({ adminId = null } = {}) {
   const { files } = manifest();
   const results = [];
   for (const key of Object.keys(files)) {
-    if (!(await getSetting(`ivr.audio_dev.${key}`)) && !(await getSetting(`ivr.audio_text_dev.${key}`))) continue;
+    // Exactly the rows the page shows as a demo version (listRecordings).
+    if (!(await getSetting(`ivr.audio_dev.${key}`))) {
+      const devText = await getSetting(`ivr.audio_text_dev.${key}`);
+      if (!devText || devText === await prodTextOf(key)) continue;
+    }
     try {
       results.push({ ...(await publishDevToProd(key, { adminId })), ok: true });
     } catch (e) {

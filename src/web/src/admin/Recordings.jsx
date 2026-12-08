@@ -489,7 +489,7 @@ export function Recordings() {
   const openEdit = (r) => {
     if (!r) return;
     setGen(r.pending ? { kind: r.pending.kind === 'self' ? 'self' : 'draft' } : null);
-    setEdit({ key: r.key, text: r.dev?.text || r.text, voice: r.voice });
+    setEdit({ key: r.key, text: (devScope && r.dev?.text) || r.text, voice: r.voice });
   };
 
   // One recording inside a call-map node: play it, see at a glance whether it is a
@@ -598,14 +598,14 @@ export function Recordings() {
             onClick={() => {
               // A waiting draft opens ready for review — listen / upload / discard.
               setGen(r.pending ? { kind: r.pending.kind === 'self' ? 'self' : 'draft' } : null);
-              setEdit({ key: r.key, text: r.dev?.text || r.text, voice: r.voice });
+              setEdit({ key: r.key, text: (devScope && r.dev?.text) || r.text, voice: r.voice });
             }}>
             <Pencil size={16} />
           </button>
         </span>
       </div>
-      <p className="text-[13.5px] leading-relaxed text-ink/85 border-s-2 border-line ps-2.5 line-clamp-3" title={r.dev?.text || r.text}>
-        {r.dev?.text || r.text}
+      <p className="text-[13.5px] leading-relaxed text-ink/85 border-s-2 border-line ps-2.5 line-clamp-3" title={(devScope && r.dev?.text) || r.text}>
+        {(devScope && r.dev?.text) || r.text}
       </p>
       <div className="flex items-center justify-between mt-auto">
         <span className="text-[12.5px] text-muted inline-flex items-center gap-1.5">
@@ -897,7 +897,7 @@ export function Recordings() {
                       disabled={busy || !edit.text.trim()} onClick={saveText}>
                       <Pencil size={14} />שמור טקסט בלבד (ללא הקלטה)
                     </button>
-                    <p className="text-muted text-[11.5px] text-center">{devScope ? 'נשמר כגרסת דמו — יגיע לפרודקשן רק בלחיצה על ״פרסם לפרודקשן״. ' : ''}שומר את הטקסט לתצוגה ולהקלטה הבאה. קטע שיש לו הקלטה לא משתנה עד ליצירת הקלטה חדשה; קטע חדש שעדיין בהקראת טקסט ייקרא מעכשיו בקול הרגיל של הקו לפי הטקסט הזה.</p>
+                    <p className="text-muted text-[11.5px] text-center">{devScope ? 'נשמר כגרסת דמו — יגיע לפרודקשן רק בלחיצה על ״פרסם לפרודקשן״. בקו הדמו הטקסט נשמע רק בקטע שאין לו הקלטה. ' : ''}שומר את הטקסט לתצוגה ולהקלטה הבאה. קטע שיש לו הקלטה לא משתנה עד ליצירת הקלטה חדשה; קטע חדש שעדיין בהקראת טקסט ייקרא מעכשיו בקול הרגיל של הקו לפי הטקסט הזה.</p>
                   </div>
                 </div>
               ) : (
