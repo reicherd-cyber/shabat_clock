@@ -123,13 +123,34 @@ export function Crm() {
   }, [fStatus, fSource, search, archived]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const openLead = (id) => run(async () => setOpen(await adminApi.get(`/crm/leads/${id}`)));
-  // ?open=<lead id> (from the orders list) opens that sales card straight away.
+  // Deep links into this page:
+  //   ?open=<lead id>              (orders list row)        → that sales card
+  //   ?open=<lead id>&order=new    (customer card)          → that sales card + the order form
+  //   ?user=<user id>&order=new    (customer card, no sales card yet) → find/open the
+  //                                 user's sales card, then the order form
+  //   ?order=new                   (orders list "הזמנה חדשה") → pick the customer first
   const [sp, setSp] = useSearchParams();
   useEffect(() => {
     const id = Number(sp.get('open'));
-    if (Number.isInteger(id) && id > 0) { openLead(id); setSp({}, { replace: true }); }
-    // ?order=new (the orders list's "הזמנה חדשה") → pick the customer, then the order form.
-    else if (sp.get('order') === 'new') { setPickUser({ userId: '' }); setSp({}, { replace: true }); }
+    const uid = Number(sp.get('user'));
+    const wantOrder = sp.get('order') === 'new';
+    if (!(Number.isInteger(id) && id > 0) && !wantOrder) return;
+    setSp({}, { replace: true });
+    if (Number.isInteger(id) && id > 0) {
+      run(async () => {
+        setOpen(await adminApi.get(`/crm/leads/${id}`));
+        if (wantOrder) setOrderForm(newOrderForm());
+      });
+    } else if (Number.isInteger(uid) && uid > 0) {
+      run(async () => {
+        const r = await adminApi.post('/crm/leads/for-user', { user_id: uid });
+        setOpen(await adminApi.get(`/crm/leads/${r.id}`));
+        setOrderForm(newOrderForm());
+        await refresh();
+      });
+    } else {
+      setPickUser({ userId: '' });
+    }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const reopen = async () => { setOpen(await adminApi.get(`/crm/leads/${open.id}`)); await refresh(); };
 

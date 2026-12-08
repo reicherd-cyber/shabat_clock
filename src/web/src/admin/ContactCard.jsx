@@ -104,6 +104,11 @@ export function ContactCard() {
             <div className="mt-2 flex flex-wrap gap-2 text-sm">
               {isUser && <Link to={`/admin/users?q=${encodeURIComponent(primaryPhone || identity.name)}`} className="text-accent-dk hover:underline inline-flex items-center gap-1"><UserIcon size={13} />חשבון המשתמש</Link>}
               {identity.lead && <Link to={`/admin/crm?q=${encodeURIComponent(primaryPhone || identity.lead.name)}`} className="text-accent-dk hover:underline inline-flex items-center gap-1"><ExternalLink size={13} />פתח ב-CRM</Link>}
+              {/* A new order for this person: on their sales card if they have one, else one is opened for the account. */}
+              {(identity.lead || identity.user) && (
+                <Link to={identity.lead ? `/admin/crm?open=${identity.lead.id}&order=new` : `/admin/crm?user=${identity.user.id}&order=new`}
+                  className="text-accent-dk hover:underline inline-flex items-center gap-1 font-medium"><ShoppingCart size={13} />הזמנה חדשה</Link>
+              )}
             </div>
           </div>
           <CallButton phones={identity.phones} lead={identity.lead?.id || null} user={identity.user?.id || null} onDone={refresh} />
