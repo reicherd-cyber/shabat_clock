@@ -53,7 +53,10 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
     try { await navigator.clipboard.writeText(payLink.url); setPayLink({ ...payLink, copied: true }); } catch { /* the field is selectable */ }
   };
   // An invoice can be issued here for cash and bank transfer (a card pays through the pay link).
-  const canInvoice = (m) => cardcom.configured && (m === 'cash' || m === 'transfer' || m === 'bit');
+  // Documents (invoice, proforma) are issued by Cardcom or by the accounting software
+  // (Rivhit) — the server says which, whether it is usable, and for which payment methods.
+  const docs = cardcom.docs || { provider: 'cardcom', name: 'קארדקום', configured: cardcom.configured, mode: cardcom.mode, methods: ['cash', 'transfer', 'bit'] };
+  const canInvoice = (m) => docs.configured && docs.methods.includes(m);
   // Send an existing document to the customer: { doc: { title, what, number, url, endpoint }, email, sent, copied }
   // — a payment's invoice, or an order's proforma (חשבון עסקה).
   const [sendInv, setSendInv] = useState(null);
@@ -208,7 +211,7 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
                     <FileText size={12} />חשבון עסקה {o.proforma_number}
                   </a>
                 ) : (
-                  <span className="inline-flex items-center gap-1 text-xs font-semibold rounded-full border border-line text-muted px-2.5 py-1" title="קארדקום לא החזיר קישור — המסמך נמצא בקארדקום">
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold rounded-full border border-line text-muted px-2.5 py-1" title={`${docs.name} לא החזירה קישור — המסמך נמצא ב${docs.name}`}>
                     <FileText size={12} />חשבון עסקה {o.proforma_number} (ללא קישור)
                   </span>
                 )}
@@ -228,19 +231,19 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
               {left > 0 && o.status !== 'cancelled'
                 ? <b style={{ color: '#e11d48' }}>נותר לתשלום: {ils(left)}</b>
                 : o.status !== 'cancelled' && <b style={{ color: '#006e00' }}>שולם במלואו ✓</b>}
-              {o.status !== 'cancelled' && left > 0 && cardcom.configured && (
+              {o.status !== 'cancelled' && left > 0 && docs.configured && (
                 <Button variant="ghost" className="!px-2 !py-0.5 text-xs ms-auto" disabled={busy} onClick={() => { setError(null); setProforma({ ...o, left }); }}>
                   <span className="inline-flex items-center gap-1"><FileText size={12} />חשבון עסקה</span>
                 </Button>
               )}
               {o.status !== 'cancelled' && left > 0 && cardcom.configured && (
-                <Button variant="ghost" className="!px-2 !py-0.5 text-xs" disabled={busy} onClick={() => showPayLink(o.id)}>
+                <Button variant="ghost" className={`!px-2 !py-0.5 text-xs ${docs.configured ? '' : 'ms-auto'}`} disabled={busy} onClick={() => showPayLink(o.id)}>
                   <span className="inline-flex items-center gap-1"><Link2 size={12} />קישור לתשלום בכרטיס</span>
                 </Button>
               )}
               {o.status !== 'cancelled' && (
-                <Button variant="ghost" className={`!px-2 !py-0.5 text-xs ${left > 0 && cardcom.configured ? '' : 'ms-auto'}`}
-                  onClick={() => { setError(null); setPayForm({ orderId: o.id, amount: left > 0 ? String(left) : '', method: '', paid_on: todayYmd(), note: '', reference: '', invoice: cardcom.configured }); }}>
+                <Button variant="ghost" className={`!px-2 !py-0.5 text-xs ${left > 0 && (cardcom.configured || docs.configured) ? '' : 'ms-auto'}`}
+                  onClick={() => { setError(null); setPayForm({ orderId: o.id, amount: left > 0 ? String(left) : '', method: '', paid_on: todayYmd(), note: '', reference: '', invoice: docs.configured }); }}>
                   <span className="inline-flex items-center gap-1"><Plus size={12} />תשלום</span>
                 </Button>
               )}
@@ -310,7 +313,7 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
           <div className="space-y-3">
             <p className="text-sm">התשלום על סך <b>{ils(delPay.amount)}</b> ({METHODS[delPay.method] || delPay.method}, {fmtD(delPay.paid_on)}) יוסר מההזמנה, והיתרה לתשלום תגדל בהתאם.</p>
             {delPay.doc_number && (
-              <p className="text-xs rounded-[10px] bg-[#FEF4D6] text-[#92400E] px-3 py-2">לתשלום הזה הופקה חשבונית {delPay.doc_number}. המחיקה כאן אינה מבטלת אותה בקארדקום — ביטול חשבונית נעשה רק בחשבונית זיכוי.</p>
+              <p className="text-xs rounded-[10px] bg-[#FEF4D6] text-[#92400E] px-3 py-2">לתשלום הזה הופקה חשבונית {delPay.doc_number}. המחיקה כאן אינה מבטלת אותה ב{docs.name} — ביטול חשבונית נעשה רק בחשבונית זיכוי.</p>
             )}
             <ErrorNote error={error} />
             <div className="flex gap-2">
@@ -342,7 +345,7 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
               <p className="text-xs rounded-[10px] bg-[#FEF4D6] text-[#92400E] px-3 py-2">הסכום נמוך ממה שכבר שולם ({ils(editOrder.paid)}).</p>
             )}
             {editOrder.proforma && (
-              <p className="text-xs rounded-[10px] bg-[#FEF4D6] text-[#92400E] px-3 py-2">להזמנה הופק חשבון עסקה {editOrder.proforma}. שינוי בתיאור או בסכום יסיר אותו מההזמנה (הוא נשאר בקארדקום) — אפשר להפיק חדש אחרי השמירה.</p>
+              <p className="text-xs rounded-[10px] bg-[#FEF4D6] text-[#92400E] px-3 py-2">להזמנה הופק חשבון עסקה {editOrder.proforma}. שינוי בתיאור או בסכום יסיר אותו מההזמנה (הוא נשאר ב{docs.name}) — אפשר להפיק חדש אחרי השמירה.</p>
             )}
             <p className="text-xs text-muted">חשבונית שכבר הופקה לא משתנה. שינוי הסכום לא מעדכן את פירוט הפריטים שנבחרו מהקטלוג.</p>
             <ErrorNote error={error} />
@@ -402,12 +405,12 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
       <Modal open={!!proforma} onClose={() => setProforma(null)} title="להפיק חשבון עסקה?">
         {proforma && (
           <div className="space-y-3">
-            <p className="text-sm">יופק בקארדקום חשבון עסקה על היתרה לתשלום, <b>{ils(proforma.left)}</b>, עבור ״{proforma.description}״.</p>
+            <p className="text-sm">יופק ב{docs.name} חשבון עסקה על היתרה לתשלום, <b>{ils(proforma.left)}</b>, עבור ״{proforma.description}״.</p>
             <p className="text-sm text-muted">חשבון עסקה הוא בקשה לתשלום ואינו חשבונית מס — חשבונית מס-קבלה מופקת כרגיל כשהתשלום נרשם. המסמך לא נשלח ללקוח מעצמו, והלקוח לא רואה אותו באתר עד שתשלחו: אחרי ההפקה שולחים אותו מכאן בלחיצה על ״שלח״.</p>
             {proforma.proforma_number && (
-              <p className="text-sm rounded-[10px] bg-[#FEF4D6] text-[#92400E] px-3 py-2">להזמנה כבר הופק חשבון עסקה {proforma.proforma_number}. הפקה נוספת תציג כאן את החדש; הקודם נשאר בקארדקום.</p>
+              <p className="text-sm rounded-[10px] bg-[#FEF4D6] text-[#92400E] px-3 py-2">להזמנה כבר הופק חשבון עסקה {proforma.proforma_number}. הפקה נוספת תציג כאן את החדש; הקודם נשאר ב{docs.name}.</p>
             )}
-            {cardcom.mode !== 'live' && <p className="text-xs text-muted">מסוף בדיקות — המסמך יופק בסביבת הבדיקות של קארדקום.</p>}
+            {docs.mode !== 'live' && <p className="text-xs text-muted">סביבת בדיקות — המסמך יופק בחשבון הבדיקות של {docs.name}.</p>}
             <ErrorNote error={error} />
             <div className="flex gap-2">
               <Button disabled={busy} onClick={() => run(async () => {
@@ -426,13 +429,13 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
       <Modal open={!!issueInv} onClose={() => setIssueInv(null)} title="להפיק חשבונית?">
         {issueInv && (
           <div className="space-y-3">
-            <p className="text-sm">תופק חשבונית מס-קבלה בקארדקום על <b>{ils(issueInv.amount)}</b> ({METHODS[issueInv.method]}, {fmtD(issueInv.paid_on)}){partyOf(orderById(issueInv.order_id)).email ? <> ותישלח ל-<span dir="ltr">{partyOf(orderById(issueInv.order_id)).email}</span></> : ''}.</p>
-            <p className={`text-xs rounded-[10px] px-3 py-2 ${cardcom.mode === 'test' ? 'bg-[#FEF4D6] text-[#92400E]' : 'bg-off-bg text-off'}`}>
-              {cardcom.mode === 'test' ? 'סביבת בדיקות — מסמך בדיקה, לא חשבונית אמיתית.' : 'מסמך חשבונאי אמיתי. אי אפשר למחוק אותו — ביטול רק בחשבונית זיכוי.'}
+            <p className="text-sm">תופק חשבונית מס-קבלה ב{docs.name} על <b>{ils(issueInv.amount)}</b> ({METHODS[issueInv.method]}, {fmtD(issueInv.paid_on)}){partyOf(orderById(issueInv.order_id)).email ? <> ותישלח ל-<span dir="ltr">{partyOf(orderById(issueInv.order_id)).email}</span></> : ''}.</p>
+            <p className={`text-xs rounded-[10px] px-3 py-2 ${docs.mode === 'test' ? 'bg-[#FEF4D6] text-[#92400E]' : 'bg-off-bg text-off'}`}>
+              {docs.mode === 'test' ? 'סביבת בדיקות — מסמך בדיקה, לא חשבונית אמיתית.' : 'מסמך חשבונאי אמיתי. אי אפשר למחוק אותו — ביטול רק בחשבונית זיכוי.'}
             </p>
             {issueInv.retry && (
               <p className="text-xs rounded-[10px] px-3 py-2 bg-[#FEF4D6] text-[#92400E]">
-                הפקה קודמת לתשלום הזה לא הושלמה, וייתכן שהחשבונית כבר קיימת בקארדקום. בדקו שם לפני שממשיכים — הפקה חוזרת תיצור חשבונית נוספת.
+                הפקה קודמת לתשלום הזה לא הושלמה, וייתכן שהחשבונית כבר קיימת ב{docs.name}. בדקו שם לפני שממשיכים — הפקה חוזרת תיצור חשבונית נוספת.
               </p>
             )}
             <ErrorNote error={error} />
@@ -486,12 +489,12 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
               <label className="flex items-start gap-2 text-sm cursor-pointer border border-line rounded-[10px] px-3 py-2">
                 <input type="checkbox" className="mt-1" checked={payForm.invoice} onChange={(e) => setPayForm({ ...payForm, invoice: e.target.checked })} />
                 <span>
-                  הפק חשבונית מס-קבלה בקארדקום{partyOf(orderById(payForm.orderId)).email ? <> ושלח ל-<span dir="ltr">{partyOf(orderById(payForm.orderId)).email}</span></> : ''}
-                  <span className="block text-xs text-muted">{cardcom.mode === 'test' ? 'סביבת בדיקות — מסמך בדיקה, לא חשבונית אמיתית.' : 'מסמך חשבונאי אמיתי — ביטול רק בחשבונית זיכוי.'}</span>
+                  הפק חשבונית מס-קבלה ב{docs.name}{partyOf(orderById(payForm.orderId)).email ? <> ושלח ל-<span dir="ltr">{partyOf(orderById(payForm.orderId)).email}</span></> : ''}
+                  <span className="block text-xs text-muted">{docs.mode === 'test' ? 'סביבת בדיקות — מסמך בדיקה, לא חשבונית אמיתית.' : 'מסמך חשבונאי אמיתי — ביטול רק בחשבונית זיכוי.'}</span>
                 </span>
               </label>
             )}
-            {payForm.method === 'credit' && cardcom.configured && (
+            {payForm.method === 'credit' && cardcom.configured && !canInvoice('credit') && (
               <p className="text-xs text-muted">לחיוב בכרטיס עם חשבונית אוטומטית השתמשו ב״קישור לתשלום בכרטיס״. כאן נרשם תשלום שכבר התקבל, ללא חשבונית.</p>
             )}
             <ErrorNote error={error} />

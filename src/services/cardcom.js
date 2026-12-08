@@ -17,6 +17,7 @@ import { errors, ApiError } from '../config/errors.js';
 import { localParts } from './time.js';
 import { getSetting } from './settings.js';
 import { invoiceParty, parseBilling } from './orderBilling.js';
+import { invoiceProvider } from './invoiceProvider.js';
 
 const API = 'https://secure.cardcom.solutions/api/v11/';
 // GetLpResult codes that mean "the customer has not finished yet" (not a failure).
@@ -239,7 +240,10 @@ async function openPaymentPage({ payToken, baseUrl, actor = null, fresh = false 
     CancelRedirectUrl: back('cancel'),
     WebHookUrl: `${baseUrl}/api/v1/cardcom/webhook?t=${txId}`,
     ProductName: String(order.description || `הזמנה ${order.id}`).slice(0, 100),
-    Document: documentFor(lead, productsFor(order, due)),
+    // Cardcom issues the invoice with the charge — unless documents are issued by the
+    // accounting software (Rivhit): then this is a charge only, and the invoice-receipt
+    // is issued right after the payment is recorded (settle → invoicing.issueCardDocument).
+    ...(invoiceProvider() === 'cardcom' ? { Document: documentFor(lead, productsFor(order, due)) } : {}),
     // The customer picks the number of payments on Cardcom's page, up to this many.
     AdvancedDefinition: { MinNumOfPayments: 1, MaxNumOfPayments: await maxPayments() },
   });
@@ -330,7 +334,21 @@ export async function settle(txId) {
         `בהזמנה ${tx.order_id} התקבל תשלום בכרטיס על סך ₪${charged}, אבל היתרה לתשלום הייתה ₪${done.dueBefore}.\nכנראה הלקוח שילם פעמיים (שני דפי תשלום). יש לבדוק ולזכות בקארדקום.${tx.mode === 'test' ? '\n(סביבת בדיקות)' : ''}`))
       .catch((e) => console.error('[cardcom] overpaid alert:', e.message));
   }
-  return { status: 'paid', payment_id: done.payment_id, doc_url: f.doc_url };
+  let docUrl = f.doc_url;
+  if (invoiceProvider() !== 'cardcom') {
+    try {
+      const { issueCardDocument } = await import('./invoicing.js');
+      const doc = await issueCardDocument(done.payment_id);
+      if (doc?.doc_url) docUrl = doc.doc_url;
+    } catch (e) {
+      console.error(`[invoice] card payment ${done.payment_id} (order ${tx.order_id}) has NO invoice: ${e.message}`);
+      import('../monitor/health.js')
+        .then((m) => m.alertAdmins(`invoice_missing:${done.payment_id}`, `תשלום בכרטיס ללא חשבונית — הזמנה ${tx.order_id}`,
+          `התקבל תשלום בכרטיס על סך ₪${charged} בהזמנה ${tx.order_id}, אבל הפקת החשבונית נכשלה:\n${e.message}\n\nהתשלום נרשם. יש להפיק את החשבונית מכרטיס ההזמנה (״הפק חשבונית״), אחרי בדיקה שלא הופקה כבר.${tx.mode === 'test' ? '\n(סביבת בדיקות)' : ''}`))
+        .catch((e2) => console.error('[invoice] missing-invoice alert:', e2.message));
+    }
+  }
+  return { status: 'paid', payment_id: done.payment_id, doc_url: docUrl };
 }
 
 // Catch payments whose webhook never arrived, and pages that failed once and were

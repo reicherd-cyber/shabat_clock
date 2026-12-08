@@ -22,7 +22,8 @@ const cleanLanIp = (transport, ip) => {
 import { createUser, getUser, setPin, bcryptHash, setUserEmailAdmin } from '../../services/users.js';
 import { createOrder, addPayment, leadForUser } from '../../services/crm.js';
 import { buildCatalog, priceOrder } from '../../services/catalog.js';
-import { cardcomStatus, ensurePayToken, createManualDocument, createProformaDocument, proformaCurrent, orderWithLead, MANUAL_DOC_METHODS } from '../../services/cardcom.js';
+import { cardcomStatus, ensurePayToken, proformaCurrent, orderWithLead } from '../../services/cardcom.js';
+import { createManualDocument, createProformaDocument, docsStatus, docMethods, docsProviderName } from '../../services/invoicing.js';
 import { contactCard } from '../../services/contactCard.js';
 import { ensureContact } from '../../services/contacts.js';
 import { bridgeCall, callMode } from '../../services/outboundCall.js';
@@ -2032,7 +2033,8 @@ adminRouter.get('/crm/catalog', async (req, res, next) => {
 // Is Cardcom usable, and in which mode ('test' | 'live') — drives the pay-link and
 // invoice controls on the order card.
 adminRouter.get('/crm/cardcom', async (req, res, next) => {
-  try { res.json(await cardcomStatus()); } catch (e) { next(e); }
+  // + docs: who issues the documents on this server (Cardcom or Rivhit) and for which payment methods.
+  try { res.json({ ...(await cardcomStatus()), docs: await docsStatus() }); } catch (e) { next(e); }
 });
 
 // The customer's own pay link for an order (stable; the card page itself is opened
@@ -2111,7 +2113,7 @@ adminRouter.post('/crm/orders/:id/payments', requireWrite, async (req, res, next
     const paidOn = String(req.body?.paid_on || '').slice(0, 10);
     const amount = Number(req.body?.amount);
     const wantDoc = Boolean(req.body?.issue_document);
-    if (wantDoc && !MANUAL_DOC_METHODS[method]) throw errors.validation('חשבונית מופקת כאן רק למזומן, להעברה בנקאית או לביט');
+    if (wantDoc && !docMethods()[method]) throw errors.validation(`חשבונית מופקת כאן רק ל: ${Object.values(docMethods()).join(', ')}`);
     const noteOf = (d) => [req.body?.note, req.body?.reference ? `אסמכתא ${String(req.body.reference).slice(0, 30)}` : null, d?.mode === 'test' ? 'בדיקה' : null].filter(Boolean).join(' · ') || null;
     // The payment row is written FIRST (validated, claimed as doc_type='issuing'),
     // the invoice second. The other order — invoice, then row — left a real,
@@ -2121,7 +2123,7 @@ adminRouter.post('/crm/orders/:id/payments', requireWrite, async (req, res, next
     let doc = null;
     if (wantDoc) {
       try {
-        doc = await createManualDocument({ orderId: Number(req.params.id), amount, method, paidOn, reference: req.body?.reference });
+        doc = await createManualDocument({ orderId: Number(req.params.id), amount, method, paidOn, reference: req.body?.reference, paymentId: r.id });
       } catch (e) {
         if (e instanceof ApiError) {
           // Cardcom REFUSED (or isn't configured): no invoice exists, so — as
@@ -2133,7 +2135,7 @@ adminRouter.post('/crm/orders/:id/payments', requireWrite, async (req, res, next
         // Keep the payment, keep the claim — a blind retry could issue a second one.
         console.error(`[cardcom] invoice outcome unknown for payment ${r.id}: ${e.message}`);
         audit(req, 'crm_payment_create', 'crm_payment', r.id, { after: { order_id: r.order_id, amount: r.amount, method: r.method, paid_on: r.paid_on, invoice: 'unknown' } });
-        throw new ApiError(502, 'CARDCOM_UNKNOWN', 'התשלום נרשם, אבל קארדקום לא ענה ולא ידוע אם החשבונית הופקה. אל תרשמו את התשלום שוב — בדקו בקארדקום, ואם אין חשבונית הפיקו אותה מהשורה של התשלום.');
+        throw new ApiError(502, 'CARDCOM_UNKNOWN', `התשלום נרשם, אבל מערכת החשבוניות לא ענתה ולא ידוע אם החשבונית הופקה. אל תרשמו את התשלום שוב — בדקו ב${docsProviderName()}, ואם אין חשבונית הפיקו אותה מהשורה של התשלום.`);
       }
       try {
         await query('UPDATE crm_payments SET doc_type = ?, doc_number = ?, doc_url = ?, note = ? WHERE id = ?', [doc.doc_type, doc.doc_number, doc.doc_url, noteOf(doc), r.id]);
@@ -2169,25 +2171,25 @@ adminRouter.post('/crm/payments/:id/invoice', requireWrite, async (req, res, nex
     const stuck = p.doc_type === 'issuing' && !p.doc_number;
     if (p.doc_number || (p.doc_type && !stuck)) throw errors.validation('לתשלום הזה כבר הופקה חשבונית');
     if (stuck && req.body?.retry !== true) throw errors.validation('הפקה קודמת לא הושלמה — בדקו בקארדקום שאין חשבונית לפני הפקה חוזרת');
-    if (!MANUAL_DOC_METHODS[p.method]) throw errors.validation('חשבונית מופקת כאן רק למזומן, להעברה בנקאית או לביט');
+    if (!docMethods()[p.method]) throw errors.validation(`חשבונית מופקת כאן רק ל: ${Object.values(docMethods()).join(', ')}`);
     if (!stuck) {
       const claim = await query("UPDATE crm_payments SET doc_type = 'issuing' WHERE id = ? AND doc_type IS NULL AND doc_number IS NULL", [id]);
       if (!claim.affectedRows) throw errors.validation('החשבונית כבר בהפקה');
     }
     let doc;
     try {
-      doc = await createManualDocument({ orderId: p.order_id, amount: Number(p.amount), method: p.method, paidOn: p.paid_on, reference: req.body?.reference });
+      doc = await createManualDocument({ orderId: p.order_id, amount: Number(p.amount), method: p.method, paidOn: p.paid_on, reference: req.body?.reference, paymentId: id });
     } catch (e) {
       if (e instanceof ApiError) { claimed = true; throw e; } // refused: nothing issued → release
       console.error(`[cardcom] invoice outcome unknown for payment ${id}: ${e.message}`);
-      throw new ApiError(502, 'CARDCOM_UNKNOWN', 'קארדקום לא ענה ולא ידוע אם החשבונית הופקה. בדקו בקארדקום לפני הפקה חוזרת.');
+      throw new ApiError(502, 'CARDCOM_UNKNOWN', `${docsProviderName()} לא ענתה ולא ידוע אם החשבונית הופקה. בדקו ב${docsProviderName()} לפני הפקה חוזרת.`);
     }
     try {
       await query('UPDATE crm_payments SET doc_type = ?, doc_number = ?, doc_url = ? WHERE id = ?', [doc.doc_type, doc.doc_number, doc.doc_url, id]);
     } catch (e) {
       console.error(`[cardcom] invoice ${doc.doc_number} issued for payment ${id} but not saved: ${e.message}`);
       audit(req, 'crm_payment_invoice', 'crm_payment', id, { after: { doc_number: doc.doc_number, mode: doc.mode, saved: false } });
-      throw new ApiError(500, 'INVOICE_NOT_SAVED', `חשבונית ${doc.doc_number} הופקה בקארדקום אבל לא נשמרה כאן. אל תפיקו שוב.`);
+      throw new ApiError(500, 'INVOICE_NOT_SAVED', `חשבונית ${doc.doc_number} הופקה ב${docsProviderName()} אבל לא נשמרה כאן. אל תפיקו שוב.`);
     }
     audit(req, 'crm_payment_invoice', 'crm_payment', id, { after: { doc_number: doc.doc_number, mode: doc.mode } });
     res.status(201).json({ doc_number: doc.doc_number, doc_url: doc.doc_url });
@@ -2265,11 +2267,11 @@ adminRouter.post('/crm/orders/:id/proforma', requireWrite, async (req, res, next
       } catch (e) {
         console.error(`[cardcom] proforma ${doc.doc_number} issued for order ${id} but not saved: ${e.message}`);
         audit(req, 'crm_order_proforma', 'crm_order', id, { after: { doc_number: doc.doc_number, amount: doc.amount, mode: doc.mode, saved: false } });
-        throw new ApiError(500, 'PROFORMA_NOT_SAVED', `חשבון עסקה ${doc.doc_number} הופק בקארדקום אבל לא נשמר כאן.`);
+        throw new ApiError(500, 'PROFORMA_NOT_SAVED', `חשבון עסקה ${doc.doc_number} הופק ב${docsProviderName()} אבל לא נשמר כאן.`);
       }
       if (!saved.affectedRows) {
         audit(req, 'crm_order_proforma', 'crm_order', id, { after: { doc_number: doc.doc_number, amount: doc.amount, mode: doc.mode, saved: false, reason: 'order changed' } });
-        throw new ApiError(409, 'ORDER_CHANGED', `ההזמנה שונתה בזמן ההפקה. חשבון עסקה ${doc.doc_number} הופק בקארדקום לפי הנוסח הקודם ולא נשמר על ההזמנה — הפיקו חדש.`);
+        throw new ApiError(409, 'ORDER_CHANGED', `ההזמנה שונתה בזמן ההפקה. חשבון עסקה ${doc.doc_number} הופק ב${docsProviderName()} לפי הנוסח הקודם ולא נשמר על ההזמנה — הפיקו חדש.`);
       }
       audit(req, 'crm_order_proforma', 'crm_order', id, { after: { doc_number: doc.doc_number, amount: doc.amount, mode: doc.mode } });
       return doc;
