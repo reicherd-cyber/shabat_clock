@@ -44,7 +44,7 @@ const KEY_HE = {
   sales_menu: 'מכירות — תפריט', sales_info: 'מכירות — מידע על זימנא',
   sales_record: 'מכירות — השארת הודעה (הזמנות)', sales_thanks: 'מכירות — תודה',
   svc_menu: 'שירות — תפריט (עוזר / הודעה)', svc_ask: 'שירות — בקשת שאלה לעוזר',
-  svc_helped: 'שירות — האם זה עזר?', svc_leave: 'שירות — השארת הודעה', svc_done: 'שירות — סיום (נעזר)',
+  svc_helped: 'שירות — האם זה עזר?', svc_leave: 'שירות — השארת הודעה', svc_done: 'שירות — סיום (נעזר)', svc_checking: 'שירות — העוזר בודק (מיד אחרי השאלה)',
   svc_emergency: 'שירות — חירום, אישור העברה', svc_emergency_transfer: 'שירות — חירום, מעבירים לתורן',
   svc_emergency_whisper: 'שירות — חירום, מה שהתורן שומע (הקשה 1 לחיבור)',
   agent_transfer: 'נציג — מעבירים לנציג', agent_record: 'נציג — השארת הודעה',
@@ -64,7 +64,7 @@ const GROUPS = [
   { title: 'פקודות ומצב', keys: ['cmd_ok', 'cmd_verified', 'cmd_no_flow', 'cmd_closed', 'cmd_stuck_on', 'cmd_not_switched', 'cmd_offline', 'no_relays', 'state_on', 'state_off', 'state_unknown'] },
   { title: 'תזמון בטלפון', keys: ['sched_type', 'sched_sides', 'sched_once_day', 'sched_on_day', 'sched_on_time', 'sched_off_day', 'sched_off_time', 'sched_saved', 'sched_invalid', 'sched_none', 'sched_browse_next', 'sched_browse_prev', 'sched_browse_ops', 'sched_browse_empty', 'sched_browse_disable', 'sched_browse_enable', 'sched_disabled', 'sched_enabled', 'sched_del_confirm', 'sched_deleted'] },
   { title: 'פקודה קולית', keys: ['nlu_listen', 'nlu_listen_short', 'nlu_thinking', 'nlu_confirm', 'nlu_on_now', 'nlu_off_now', 'nlu_on_at', 'nlu_off_at', 'nlu_today_at', 'nlu_tomorrow_at', 'nlu_done', 'nlu_giveup', 'nlu_parse_error', 'nlu_exec_error'] },
-  { title: 'מכירות ושירות', keys: ['sales_menu', 'sales_info', 'sales_record', 'sales_thanks', 'svc_menu', 'svc_ask', 'svc_helped', 'svc_leave', 'svc_done', 'svc_emergency', 'svc_emergency_transfer', 'svc_emergency_whisper', 'agent_transfer', 'agent_record', 'agent_return', 'agent_done'] },
+  { title: 'מכירות ושירות', keys: ['sales_menu', 'sales_info', 'sales_record', 'sales_thanks', 'svc_menu', 'svc_ask', 'svc_checking', 'svc_helped', 'svc_leave', 'svc_done', 'svc_emergency', 'svc_emergency_transfer', 'svc_emergency_whisper', 'agent_transfer', 'agent_record', 'agent_return', 'agent_done'] },
   { title: 'ניהול בטלפון', keys: ['main_menu_admin', 'admin_listen'] },
 ];
 
@@ -149,8 +149,9 @@ const FLOW_KNOWN = {
           children: [
             {
               press: '1', label: 'עוזר דיגיטלי', keys: ['svc_ask'],
-              note: 'הלקוח אומר את הבעיה, העוזר הדיגיטלי עונה',
+              note: 'הלקוח אומר את הבעיה, שומע מיד ״בודק״, ואז העוזר הדיגיטלי עונה',
               children: [
+                { label: 'מיד אחרי השאלה — ״בודק״', keys: ['svc_checking'] },
                 {
                   label: 'העוזר ענה → ״האם זה עזר?״', keys: ['svc_helped'],
                   children: [

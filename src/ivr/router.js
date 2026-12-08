@@ -92,11 +92,20 @@ async function nluInterpret(session, text, { prevText = null } = {}) {
 }
 
 // The service assistant's spoken answer (שירות → 1): the model writes it, then the
-// premium voice renders it to a clip — together usually well under the ack window,
-// but a long answer has taken 25s. Same shape as the voice order above: answered
-// inline when ready in time; otherwise the caller hears "קיבלתי, מעבד את הבקשה"
-// and the answer is delivered on Yemot's poll-back (SVC_WAIT) — never a dead line.
+// premium voice renders it to a clip — about ten seconds for a fresh answer, and a
+// long one has taken 25s. The caller is never left on a silent line: the moment the
+// question is in they hear "בודק" (recordings key svc_checking), and the answer is
+// delivered on Yemot's poll-back (SVC_WAIT). An answer that is ready at once (a
+// fixed reply, a repeated question whose clip exists) skips the "בודק". If the
+// answer still isn't ready SVC_ACK_MS into the poll-back, "קיבלתי, מעבד את הבקשה"
+// plays and the line polls again.
+const SVC_INSTANT_MS = 700;
 const SVC_ACK_MS = 15_000;
+const within = (promise, ms) => {
+  let timer;
+  return Promise.race([promise, new Promise((resolve) => { timer = setTimeout(resolve, ms, null); })])
+    .finally(() => clearTimeout(timer));
+};
 async function svcAssist(session, spoken) {
   const pending = (async () => {
     const a = await answerSupportQuestion({ userId: session.userId, text: spoken, source: 'phone', phone: session.phone });
@@ -106,19 +115,25 @@ async function svcAssist(session, spoken) {
     const clip = await ttsToYemot(answerText, { userId: session.userId, phone: session.phone, source: 'phone' });
     return { answerText, clip };
   })().then((r) => ({ ok: true, ...r }), (e) => ({ ok: false, e }));
-  let ackTimer;
-  const first = await Promise.race([
-    pending,
-    new Promise((resolve) => { ackTimer = setTimeout(resolve, SVC_ACK_MS, null); }),
-  ]);
-  clearTimeout(ackTimer);
-  if (first === null) {
-    session.data.svcPromise = pending;
-    session.state = 'SVC_WAIT';
+  const first = await within(pending, SVC_INSTANT_MS);
+  if (first !== null) return svcAssistDeliver(session, first);
+  session.data.svcPromise = pending;
+  session.state = 'SVC_WAIT';
+  return say(await speak('ivr.svc_checking', {}, 'בודק'));
+}
+
+// The poll-back after "בודק": deliver the answer, or — still not ready after the
+// ack window — say so and poll once more.
+async function svcAssistWait(session) {
+  const pending = session.data.svcPromise;
+  if (!pending) return mainMenu(session);
+  const out = await within(pending, SVC_ACK_MS);
+  if (out === null) {
     await appendPath(session.callLogId, 'svc_assist_wait');
     return say(await speak('ivr.nlu_thinking', {}, 'קיבלתי, מעבד את הבקשה'));
   }
-  return svcAssistDeliver(session, first);
+  session.data.svcPromise = null;
+  return svcAssistDeliver(session, out);
 }
 
 async function svcAssistDeliver(session, out) {
@@ -1056,16 +1071,11 @@ ivrRouter.get(['/ivr', '/ivr/:token'], async (req, res, next) => {
           }
           return res.send(await serviceLeaveMessage(session, [{ t: 'לא שמעתי בקשה.' }]));
         }
-        // Answered inline when ready within the ack window; a slower answer is
-        // announced and delivered on the poll-back (SVC_WAIT).
+        // "בודק" at once, the answer on the poll-back (SVC_WAIT).
         return res.send(await svcAssist(session, spoken));
       }
-      case 'SVC_WAIT': {
-        const pending = session.data.svcPromise;
-        session.data.svcPromise = null;
-        if (!pending) return res.send(await mainMenu(session));
-        return res.send(await svcAssistDeliver(session, await pending));
-      }
+      case 'SVC_WAIT':
+        return res.send(await svcAssistWait(session));
       case 'SVC_HELPED': {
         if (input === '1') {
           await appendPath(session.callLogId, 'svc_done');
