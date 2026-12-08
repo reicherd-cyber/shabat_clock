@@ -31,7 +31,7 @@ const COUNT_KEY = { call: 'calls', whatsapp: 'whatsapp', support: 'support', ord
 
 const CALL_OUTCOME = {
   command: 'בוצעה פקודה', schedule: 'שינוי תכנון', status: 'בירור סטטוס', auth_fail: 'כשל זיהוי',
-  abandoned: 'ניתוק', info: 'שמע מידע', voicemail: 'השאיר הודעה', agent: 'הועבר לנציג',
+  abandoned: 'ניתוק', info: 'שמע מידע', voicemail: 'השאיר הודעה', agent: 'הועבר לנציג', service: 'שירות לקוחות',
 };
 const CB_STATUS = { queued: 'בחיוג…', ok: 'חובר', failed: 'נכשל' };
 const SRC = { web: 'אתר', phone: 'טלפון', whatsapp: 'וואטסאפ' };

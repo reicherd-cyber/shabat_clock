@@ -20,9 +20,18 @@ export async function appendPath(callId, step) {
   );
 }
 
+// Closing the log is bookkeeping: it must never break the call it describes (an
+// outcome the column did not know once ended calls on a server error). If the
+// outcome cannot be written, the call is still closed, without one.
 export async function finishCall(callId, outcome) {
-  await query(
+  const close = (o) => query(
     'UPDATE call_logs SET outcome = COALESCE(?, outcome), ended_at = UTC_TIMESTAMP() WHERE id = ? AND ended_at IS NULL',
-    [outcome, callId],
+    [o, callId],
   );
+  try {
+    await close(outcome);
+  } catch (e) {
+    console.error(`call log ${callId}: outcome '${outcome}' not saved (${e.message})`);
+    await close(null).catch((e2) => console.error(`call log ${callId}: not closed (${e2.message})`));
+  }
 }

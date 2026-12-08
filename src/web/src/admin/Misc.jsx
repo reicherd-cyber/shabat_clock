@@ -222,6 +222,7 @@ const STEP_LABELS = {
 const OUTCOME_LABELS = {
   command: 'פקודה', schedule: 'תזמון', status: 'סטטוס',
   auth_fail: 'כשל זיהוי', abandoned: 'נותקה באמצע',
+  info: 'שמע מידע', voicemail: 'השאיר הודעה', agent: 'הועבר לנציג', service: 'שירות לקוחות',
 };
 
 // Hour dropdown for the call-log filters: empty = the whole day.

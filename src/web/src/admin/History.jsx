@@ -6,7 +6,7 @@ import { MenuPath } from './Misc.jsx';
 
 const SOURCE_HE = { ivr: 'טלפון', web: 'אתר', schedule: 'תזמון', admin: 'מנהל', whatsapp: 'וואטסאפ', system: 'שחזור אוטומטי' };
 const STATUS_HE = { pending: 'ממתינה', sent: 'נשלחה', acked: 'בוצעה', failed: 'נכשלה' };
-const OUTCOME_HE = { command: 'פקודה', schedule: 'תזמון', status: 'בירור מצב', auth_fail: 'כשל זיהוי', abandoned: 'נותקה באמצע' };
+const OUTCOME_HE = { command: 'פקודה', schedule: 'תזמון', status: 'בירור מצב', auth_fail: 'כשל זיהוי', abandoned: 'נותקה באמצע', info: 'שמע מידע', voicemail: 'השאיר הודעה', agent: 'הועבר לנציג', service: 'שירות לקוחות' };
 
 const EMPTY = { user_id: '', device_id: '', relay_id: '', type: '', action: '', source: '', status: '', outcome: '', phone: '', range: 'all', fromDate: '', fromHour: '', toDate: '', toHour: '' };
 
