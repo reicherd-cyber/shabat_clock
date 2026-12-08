@@ -2251,13 +2251,25 @@ adminRouter.post('/crm/orders/:id/proforma', requireWrite, async (req, res, next
         if (e?.code === 'CARDCOM_UNKNOWN') audit(req, 'crm_order_proforma', 'crm_order', id, { after: { outcome: 'unknown' } });
         throw e;
       }
+      let saved;
       try {
-        await query('UPDATE crm_orders SET proforma_number = ?, proforma_url = ?, proforma_amount = ?, proforma_at = UTC_TIMESTAMP(), proforma_sent_at = NULL WHERE id = ?',
-          [doc.doc_number, doc.doc_url, doc.amount, id]);
+        // Saved only onto the order the document was written from: an edit made while
+        // Cardcom was answering (which cleared the old proforma) must not be answered
+        // by putting a document of the PREVIOUS wording back on the order.
+        const s = doc.snapshot;
+        saved = await query(
+          `UPDATE crm_orders SET proforma_number = ?, proforma_url = ?, proforma_amount = ?, proforma_at = UTC_TIMESTAMP(), proforma_sent_at = NULL
+            WHERE id = ? AND deleted_at IS NULL AND status <> 'cancelled'
+              AND description <=> ? AND amount = ? AND items <=> ? AND billing <=> ?`,
+          [doc.doc_number, doc.doc_url, doc.amount, id, s.description, s.amount, s.items, s.billing]);
       } catch (e) {
         console.error(`[cardcom] proforma ${doc.doc_number} issued for order ${id} but not saved: ${e.message}`);
         audit(req, 'crm_order_proforma', 'crm_order', id, { after: { doc_number: doc.doc_number, amount: doc.amount, mode: doc.mode, saved: false } });
         throw new ApiError(500, 'PROFORMA_NOT_SAVED', `חשבון עסקה ${doc.doc_number} הופק בקארדקום אבל לא נשמר כאן.`);
+      }
+      if (!saved.affectedRows) {
+        audit(req, 'crm_order_proforma', 'crm_order', id, { after: { doc_number: doc.doc_number, amount: doc.amount, mode: doc.mode, saved: false, reason: 'order changed' } });
+        throw new ApiError(409, 'ORDER_CHANGED', `ההזמנה שונתה בזמן ההפקה. חשבון עסקה ${doc.doc_number} הופק בקארדקום לפי הנוסח הקודם ולא נשמר על ההזמנה — הפיקו חדש.`);
       }
       audit(req, 'crm_order_proforma', 'crm_order', id, { after: { doc_number: doc.doc_number, amount: doc.amount, mode: doc.mode } });
       return doc;

@@ -384,7 +384,12 @@ export async function createProformaDocument({ orderId }) {
   if (Number(res.ResponseCode) !== 0 || !res.DocumentNumber) {
     throw errors.validation(`קארדקום דחה את הפקת חשבון העסקה: ${res.Description || res.ResponseCode}`);
   }
-  return { doc_type: res.DocumentType || PROFORMA_DOC_TYPE, doc_number: Number(res.DocumentNumber), doc_url: res.DocumentUrl || null, amount: due, mode: c.mode };
+  return {
+    doc_type: res.DocumentType || PROFORMA_DOC_TYPE, doc_number: Number(res.DocumentNumber), doc_url: res.DocumentUrl || null, amount: due, mode: c.mode,
+    // The order exactly as the document describes it — the caller saves the result
+    // only if the order still reads this way (it may be edited while Cardcom answers).
+    snapshot: { description: order.description, amount: order.amount, items: order.items ?? null, billing: order.billing ?? null },
+  };
 }
 
 // Issue the invoice for a payment that did NOT go through a card: cash or bank
