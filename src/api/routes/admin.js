@@ -1,6 +1,7 @@
 // §3.3 admin panel. support = read-only [D15]; every write audit-logged.
 import { Router, raw } from 'express';
 import { query, withTransaction, withNamedLock, pool, poolStats } from '../../db/pool.js';
+import { invoiceParty, parseBilling } from '../../services/orderBilling.js';
 import { errors, ApiError } from '../../config/errors.js';
 import { requireAdmin, requireWrite, requireSuperadmin, signUserToken, invalidateSession } from '../middleware.js';
 import { isIP } from 'node:net';
@@ -2197,16 +2198,20 @@ adminRouter.post('/crm/payments/:id/invoice', requireWrite, async (req, res, nex
 });
 
 // Email a payment's invoice to the customer (from the Zimna sender, logged in the
-// email log). The address defaults to the customer card's; the admin may type another.
+// email log). The address and the name default to the ORDER's own invoice details
+// (the customer may have asked for the invoice under another name / address than
+// the sales card's — services/orderBilling.js), else the card's; the admin may type another.
 adminRouter.post('/crm/payments/:id/send-invoice', requireWrite, async (req, res, next) => {
   try {
     const [p] = await query(
-      `SELECT p.id, p.amount, p.doc_number, p.doc_url, l.id AS lead_id, l.name, l.email, l.user_id
+      `SELECT p.id, p.amount, p.doc_number, p.doc_url, o.billing, l.id AS lead_id, l.name, l.email, l.user_id
          FROM crm_payments p JOIN crm_orders o ON o.id = p.order_id JOIN crm_leads l ON l.id = o.lead_id
         WHERE p.id = ? AND p.deleted_at IS NULL`, [Number(req.params.id)]);
     if (!p) throw errors.notFound();
     if (!p.doc_url) throw errors.validation('לתשלום הזה אין חשבונית');
-    const to = String(req.body?.email || p.email || '').trim();
+    const party = invoiceParty({ name: p.name, email: p.email }, parseBilling(p.billing));
+    p.name = party.name;
+    const to = String(req.body?.email || party.email || '').trim();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) throw errors.validation('כתובת אימייל לא תקינה', { email: 'invalid' });
     const esc = (t) => String(t).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
     const amount = Number(p.amount).toLocaleString('he-IL');

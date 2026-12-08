@@ -22,13 +22,27 @@ export async function query(sql, params) {
   return rows;
 }
 
-// Runs fn inside a transaction; rolls back on throw.
+// Named locks hold a connection for as long as the locked work runs (and while
+// waiting for the lock). Those connections come from their OWN small pool, never
+// from the query pool: the locked work itself queries through the query pool, so
+// taking lock connections from it let ten concurrent locks (ten different orders
+// paying at once) hold all ten connections while each waited for an eleventh —
+// every request on the server then hung. With a separate pool a lock holder can
+// always get a query connection; an eleventh lock simply queues for a lock slot.
+// Created on first use, so scripts and tests that never lock open nothing extra.
+const LOCK_CONNECTIONS = 5;
+let lockPool = null;
+const getLockPool = () => {
+  lockPool ??= mysql.createPool({ ...env.db, waitForConnections: true, connectionLimit: LOCK_CONNECTIONS, timezone: 'Z' });
+  return lockPool;
+};
+
 // Run fn while holding a MySQL named lock (GET_LOCK) — serialises one piece of work
 // across requests AND across server processes. Waits up to waitSec for the lock.
 // Returns { locked: false } when it could not be taken, else { locked: true, value }.
-// The lock lives on a dedicated connection; fn uses the pool as usual.
+// The lock lives on a dedicated connection (see above); fn uses the pool as usual.
 export async function withNamedLock(name, waitSec, fn) {
-  const conn = await pool.getConnection();
+  const conn = await getLockPool().getConnection();
   let broken = false;
   try {
     const [[r]] = await conn.query('SELECT GET_LOCK(?, ?) AS ok', [String(name).slice(0, 64), waitSec]);
@@ -44,6 +58,7 @@ export async function withNamedLock(name, waitSec, fn) {
   }
 }
 
+// Runs fn inside a transaction; rolls back on throw.
 export async function withTransaction(fn) {
   const conn = await pool.getConnection();
   try {
@@ -70,5 +85,8 @@ export function poolStats() {
     open: typeof open === 'number' ? open : null,
     idle: typeof idle === 'number' ? idle : null,
     waiting: p?._connectionQueue?.length ?? null,
+    // Named-lock connections (their own pool): how many locks are held or being waited for.
+    locks: lockPool ? (lockPool.pool._allConnections.length - lockPool.pool._freeConnections.length) : 0,
+    locks_limit: LOCK_CONNECTIONS,
   };
 }

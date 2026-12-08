@@ -350,7 +350,7 @@ export function Crm() {
                           </a>
                         )}
                         {p.doc_url && (
-                          <button type="button" title="שליחת החשבונית ללקוח" onClick={() => { setError(null); setSendInv({ payment: p, email: open.email || '', sent: null, copied: false }); }}
+                          <button type="button" title="שליחת החשבונית ללקוח" onClick={() => { setError(null); setSendInv({ payment: p, email: orderBilling(o)?.email || open.email || '', sent: null, copied: false }); }}
                             className="inline-flex items-center gap-1 text-xs font-semibold rounded-full border border-accent text-accent px-2.5 py-1 hover:bg-surface2 cursor-pointer">
                             <Send size={12} />שלח
                           </button>
