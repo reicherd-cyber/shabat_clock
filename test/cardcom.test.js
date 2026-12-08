@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 // cardcom.js imports the DB pool; these tests touch only its pure helpers.
 process.env.DATABASE_URL ||= 'mysql://u:p@localhost:3306/x';
-const { modeFor, credsFor, productsFor, documentFor, proformaDocumentFor, lpStatus, paidFields, DOC_TYPE, PROFORMA_DOC_TYPE } = await import('../src/services/cardcom.js');
+const { modeFor, credsFor, productsFor, documentFor, proformaDocumentFor, proformaCurrent, lpStatus, paidFields, DOC_TYPE, PROFORMA_DOC_TYPE } = await import('../src/services/cardcom.js');
 
 const ITEMS = JSON.stringify([
   { key: 'c2-install', label: 'שעון שבת חכם — 2 ערוצים כולל התקנה', qty: 1, unit: 2000, total: 2000 },
@@ -132,4 +132,14 @@ test('proformaDocumentFor: part already paid → one line for exactly the balanc
   assert.equal(d.Products[0].UnitCost, 1600);
   assert.equal(d.Products[0].Quantity, 1);
   assert.match(d.Products[0].Description, /יתרה לתשלום על הזמנה 7/);
+});
+
+test('proformaCurrent: only while it asks for exactly what is owed on an open order', () => {
+  const o = { status: 'open', proforma_number: 12, proforma_amount: '5600.00' };
+  assert.equal(proformaCurrent(o, 5600), true);
+  assert.equal(proformaCurrent(o, 3600), false, 'a payment since → stale');
+  assert.equal(proformaCurrent(o, 0), false, 'paid in full');
+  assert.equal(proformaCurrent({ ...o, status: 'cancelled' }, 5600), false);
+  assert.equal(proformaCurrent({ status: 'open', proforma_number: null, proforma_amount: null }, 5600), false, 'none issued');
+  assert.equal(proformaCurrent({ ...o, proforma_amount: '0.30' }, 0.1 + 0.2), true, 'float dust is not a difference');
 });

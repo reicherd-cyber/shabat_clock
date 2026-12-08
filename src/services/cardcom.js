@@ -353,6 +353,16 @@ export async function sweepPending({ budgetMs = 40_000 } = {}) {
   }
 }
 
+// Is the order's stored proforma still the request for what is owed NOW? Only while
+// the order is open, something is due, and the document asks for exactly that —
+// a payment, a changed amount or a cancellation makes it history (issue a new one).
+// Pure: order = { status, proforma_number, proforma_amount }, due = current balance.
+export function proformaCurrent(order, due) {
+  if (!order?.proforma_number || order.status === 'cancelled') return false;
+  const d = round2(due);
+  return d > 0 && Math.abs(round2(order.proforma_amount) - d) < 0.005;
+}
+
 // Issue a proforma (חשבון עסקה) for the order's open balance. Throws a validation
 // error when Cardcom refuses; an unanswered request surfaces as CARDCOM_UNKNOWN —
 // the document may exist (a second proforma is harmless, but the office should know).

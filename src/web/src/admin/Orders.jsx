@@ -115,10 +115,10 @@ export function Orders() {
                 <td className="px-3 py-2 whitespace-nowrap">{ORDER_STATUS[o.status] || o.status}</td>
                 <td className="px-3 py-2">
                   <div className="flex gap-1 flex-wrap">
-                    {o.proforma_url && o.due > 0 && (
-                      <a href={o.proforma_url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} title="פתיחת חשבון העסקה (PDF)"
+                    {o.proforma?.url && (
+                      <a href={o.proforma.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} title="פתיחת חשבון העסקה (PDF)"
                         className="inline-flex items-center gap-1 text-xs font-medium rounded-full border border-line text-muted px-2 py-0.5 hover:bg-surface2">
-                        <FileText size={11} />עסקה {o.proforma_number}
+                        <FileText size={11} />עסקה {o.proforma.number}
                       </a>
                     )}
                     {o.invoices.map((d) => (

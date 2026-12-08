@@ -24,7 +24,7 @@ import { getSetting } from '../../services/settings.js';
 import { buildCatalog, priceOrder } from '../../services/catalog.js';
 import { createOrder, leadForUser } from '../../services/crm.js';
 import { cleanBilling, parseBilling, addressLine } from '../../services/orderBilling.js';
-import { cardcomStatus, ensurePayToken, maxPayments } from '../../services/cardcom.js';
+import { cardcomStatus, ensurePayToken, maxPayments, proformaCurrent } from '../../services/cardcom.js';
 
 export const userRouter = Router();
 userRouter.use(requireUser);
@@ -753,7 +753,7 @@ const round2 = (n) => Math.round(Number(n) * 100) / 100;
 
 async function myOrders(userId) {
   const rows = await query(
-    `SELECT o.id, o.description, o.items, o.amount, o.status, o.pay_pref, o.billing, o.created_at, o.proforma_number, o.proforma_url,
+    `SELECT o.id, o.description, o.items, o.amount, o.status, o.pay_pref, o.billing, o.created_at, o.proforma_number, o.proforma_url, o.proforma_amount,
             COALESCE((SELECT SUM(p.amount) FROM crm_payments p WHERE p.order_id = o.id AND p.deleted_at IS NULL), 0) AS paid
        FROM crm_orders o JOIN crm_leads l ON l.id = o.lead_id
       WHERE l.user_id = ? AND l.deleted_at IS NULL AND o.deleted_at IS NULL
@@ -773,8 +773,9 @@ async function myOrders(userId) {
       items: Array.isArray(items) ? items.map((i) => ({ label: i.label, qty: i.qty, total: i.total })) : null,
       amount, paid, due: Math.max(0, round2(amount - paid)),
       invoices: docs.filter((d) => d.order_id === r.id).map((d) => ({ number: d.doc_number, url: d.doc_url })),
-      // The proforma (חשבון עסקה) asks for what is still due — not shown once the order is paid.
-      proforma: r.proforma_url && Math.max(0, round2(amount - paid)) > 0 ? { number: r.proforma_number, url: r.proforma_url } : null,
+      // The proforma (חשבון עסקה) — only while it still asks for exactly what is owed
+      // (not once the order is paid, part-paid since, changed or cancelled).
+      proforma: r.proforma_url && proformaCurrent(r, round2(amount - paid)) ? { number: r.proforma_number, url: r.proforma_url } : null,
     };
   });
 }

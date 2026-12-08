@@ -22,7 +22,7 @@ const cleanLanIp = (transport, ip) => {
 import { createUser, getUser, setPin, bcryptHash, setUserEmailAdmin } from '../../services/users.js';
 import { createOrder, addPayment, leadForUser } from '../../services/crm.js';
 import { buildCatalog, priceOrder } from '../../services/catalog.js';
-import { cardcomStatus, ensurePayToken, createManualDocument, createProformaDocument, orderWithLead, MANUAL_DOC_METHODS } from '../../services/cardcom.js';
+import { cardcomStatus, ensurePayToken, createManualDocument, createProformaDocument, proformaCurrent, orderWithLead, MANUAL_DOC_METHODS } from '../../services/cardcom.js';
 import { contactCard } from '../../services/contactCard.js';
 import { ensureContact } from '../../services/contacts.js';
 import { bridgeCall, callMode } from '../../services/outboundCall.js';
@@ -1986,7 +1986,7 @@ adminRouter.get('/crm/orders', async (req, res, next) => {
     // The payment state is filtered in SQL and the totals come from their own
     // aggregate: filtering and summing the 500 newest rows in JS silently dropped
     // older unpaid orders and understated what is owed.
-    const base = `SELECT o.id, o.lead_id, o.description, o.amount, o.status, o.created_at, o.pay_pref, o.proforma_number, o.proforma_url, l.name AS lead_name, l.phone AS lead_phone,
+    const base = `SELECT o.id, o.lead_id, o.description, o.amount, o.status, o.created_at, o.pay_pref, o.proforma_number, o.proforma_url, o.proforma_amount, l.name AS lead_name, l.phone AS lead_phone,
               COALESCE((SELECT SUM(p.amount) FROM crm_payments p WHERE p.order_id = o.id AND p.deleted_at IS NULL), 0) AS paid
          FROM crm_orders o JOIN crm_leads l ON l.id = o.lead_id
         WHERE ${where.join(' AND ')}`;
@@ -2013,6 +2013,8 @@ adminRouter.get('/crm/orders', async (req, res, next) => {
         ...r, amount, paid, due,
         pay_state: paid <= 0 ? 'unpaid' : due > 0 ? 'partial' : 'paid',
         invoices: docs.filter((d) => d.order_id === r.id).map((d) => ({ number: d.doc_number, url: d.doc_url })),
+        // Only a proforma that still asks for exactly what is owed is listed.
+        proforma: proformaCurrent(r, due) ? { number: r.proforma_number, url: r.proforma_url } : null,
       };
     });
     const n2 = (v) => Math.round(Number(v) * 100) / 100;
@@ -2236,7 +2238,14 @@ adminRouter.post('/crm/orders/:id/proforma', requireWrite, async (req, res, next
   try {
     const id = Number(req.params.id);
     const r = await withNamedLock(`crm_proforma_${id}`, 0, async () => {
-      const doc = await createProformaDocument({ orderId: id });
+      let doc;
+      try {
+        doc = await createProformaDocument({ orderId: id });
+      } catch (e) {
+        // No answer from Cardcom: the document may exist — leave a trace of the attempt.
+        if (e?.code === 'CARDCOM_UNKNOWN') audit(req, 'crm_order_proforma', 'crm_order', id, { after: { outcome: 'unknown' } });
+        throw e;
+      }
       try {
         await query('UPDATE crm_orders SET proforma_number = ?, proforma_url = ?, proforma_amount = ?, proforma_at = UTC_TIMESTAMP() WHERE id = ?',
           [doc.doc_number, doc.doc_url, doc.amount, id]);
@@ -2261,16 +2270,21 @@ adminRouter.post('/crm/orders/:id/send-proforma', requireWrite, async (req, res,
     const id = Number(req.params.id);
     const found = await orderWithLead('o.id = ?', id);
     if (!found) throw errors.notFound();
-    const [o] = await query('SELECT proforma_number, proforma_url, proforma_amount FROM crm_orders WHERE id = ?', [id]);
-    if (!o?.proforma_url) throw errors.validation('להזמנה הזאת אין חשבון עסקה');
+    const [o] = await query('SELECT status, proforma_number, proforma_url, proforma_amount FROM crm_orders WHERE id = ?', [id]);
+    if (!o?.proforma_number) throw errors.validation('להזמנה הזאת אין חשבון עסקה');
     const { lead, order, due } = found; // lead = the invoice party (order billing over the card)
+    // Never ask a customer to pay what is no longer owed.
+    if (order.status === 'cancelled') throw errors.validation('ההזמנה בוטלה — אין מה לשלוח');
+    if (!(due > 0)) throw errors.validation('ההזמנה כבר שולמה במלואה — אין מה לשלוח');
+    if (!proformaCurrent(o, due)) throw errors.validation('היתרה לתשלום השתנה מאז שהופק חשבון העסקה — הפיקו חשבון עסקה חדש ושלחו אותו');
+    if (!o.proforma_url) throw errors.validation('חשבון העסקה הופק ללא קישור — הורידו אותו מקארדקום, או הפיקו חדש');
     const to = String(req.body?.email || lead.email || '').trim();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) throw errors.validation('כתובת אימייל לא תקינה', { email: 'invalid' });
     const esc = (t) => String(t).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
     const amount = Number(o.proforma_amount).toLocaleString('he-IL');
     const name = lead.name || 'לקוח';
     const btn = (href, label, bg) => `<p><a href="${esc(href)}" style="display:inline-block;background:${bg};color:#ffffff;text-decoration:none;border-radius:999px;padding:10px 22px;font-weight:bold">${label}</a></p>`;
-    const canPay = order.status !== 'cancelled' && due > 0 && (await cardcomStatus()).configured;
+    const canPay = (await cardcomStatus()).configured;
     const payUrl = canPay ? `${req.protocol}://${req.get('host')}/pay/${await ensurePayToken(id)}` : null;
     const bodyHtml = `<p>שלום ${esc(name)},</p><p>מצורף חשבון עסקה מספר <b>${o.proforma_number}</b> על סך <b>₪${amount}</b>.</p>`
       + btn(o.proforma_url, 'לצפייה בחשבון העסקה', '#2E4D56')

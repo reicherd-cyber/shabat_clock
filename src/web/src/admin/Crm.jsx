@@ -314,7 +314,10 @@ export function Crm() {
               {open.orders.length === 0 && <p className="text-muted text-sm">אין הזמנות עדיין.</p>}
               {open.orders.map((o) => {
                 const paid = o.payments.reduce((a, p) => a + Number(p.amount), 0);
-                const left = Number(o.amount) - paid;
+                // Rounded to agorot — float dust must not read as "something is still due".
+                const left = Math.round((Number(o.amount) - paid) * 100) / 100;
+                // The proforma on file still asks for exactly what is owed now?
+                const proformaNow = Boolean(o.proforma_number) && left > 0 && Math.abs(Number(o.proforma_amount) - left) < 0.005;
                 return (
                   <div key={o.id} className={`border border-line rounded-[10px] p-3 space-y-2 ${o.status === 'cancelled' ? 'opacity-50' : ''}`}>
                     <div className="flex items-center gap-2 flex-wrap">
@@ -355,7 +358,7 @@ export function Crm() {
                           </a>
                         )}
                         {p.doc_url && (
-                          <button type="button" title="שליחת החשבונית ללקוח" onClick={() => { setError(null); setSendInv({ doc: invoiceDoc(p), email: orderBilling(o)?.email || open.email || '', sent: null, copied: false }); }}
+                          <button type="button" title="שליחת החשבונית ללקוח" onClick={() => { setError(null); setSendInv({ doc: invoiceDoc(p), email: orderBilling(o)?.email || open.email || '', phone: orderBilling(o)?.phone || open.phone, sent: null, copied: false }); }}
                             className="inline-flex items-center gap-1 text-xs font-semibold rounded-full border border-accent text-accent px-2.5 py-1 hover:bg-surface2 cursor-pointer">
                             <Send size={12} />שלח
                           </button>
@@ -379,17 +382,28 @@ export function Crm() {
                         </button>
                       </div>
                     ))}
-                    {o.proforma_url && o.status !== 'cancelled' && (
+                    {o.proforma_number && o.status !== 'cancelled' && left > 0 && (
                       <div className="flex items-center gap-2 flex-wrap text-sm">
-                        <a href={o.proforma_url} target="_blank" rel="noreferrer" title="פתיחת חשבון העסקה (PDF)"
-                          className="inline-flex items-center gap-1 text-xs font-semibold rounded-full border border-accent text-accent px-2.5 py-1 hover:bg-surface2">
-                          <FileText size={12} />חשבון עסקה {o.proforma_number}
-                        </a>
+                        {o.proforma_url ? (
+                          <a href={o.proforma_url} target="_blank" rel="noreferrer" title="פתיחת חשבון העסקה (PDF)"
+                            className={`inline-flex items-center gap-1 text-xs font-semibold rounded-full border px-2.5 py-1 hover:bg-surface2 ${proformaNow ? 'border-accent text-accent' : 'border-line text-muted'}`}>
+                            <FileText size={12} />חשבון עסקה {o.proforma_number}
+                          </a>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-xs font-semibold rounded-full border border-line text-muted px-2.5 py-1" title="קארדקום לא החזיר קישור — המסמך נמצא בקארדקום">
+                            <FileText size={12} />חשבון עסקה {o.proforma_number} (ללא קישור)
+                          </span>
+                        )}
                         <span className="text-muted text-xs">{ils(o.proforma_amount)} · {fmtD(o.proforma_at)}</span>
-                        <button type="button" title="שליחת חשבון העסקה ללקוח" onClick={() => { setError(null); setSendInv({ doc: proformaDoc(o), email: orderBilling(o)?.email || open.email || '', sent: null, copied: false }); }}
-                          className="inline-flex items-center gap-1 text-xs font-semibold rounded-full border border-accent text-accent px-2.5 py-1 hover:bg-surface2 cursor-pointer">
-                          <Send size={12} />שלח
-                        </button>
+                        {proformaNow && o.proforma_url && (
+                          <button type="button" title="שליחת חשבון העסקה ללקוח" onClick={() => { setError(null); setSendInv({ doc: proformaDoc(o), email: orderBilling(o)?.email || open.email || '', phone: orderBilling(o)?.phone || open.phone, sent: null, copied: false }); }}
+                            className="inline-flex items-center gap-1 text-xs font-semibold rounded-full border border-accent text-accent px-2.5 py-1 hover:bg-surface2 cursor-pointer">
+                            <Send size={12} />שלח
+                          </button>
+                        )}
+                        {!proformaNow && (
+                          <span className="text-[11px] font-medium rounded-full px-2 py-px bg-[#FEF4D6] text-[#92400E]" title="היתרה לתשלום השתנתה מאז ההפקה">לא עדכני — הפיקו חדש</span>
+                        )}
                       </div>
                     )}
                     <div className="flex items-center gap-2 text-sm flex-wrap">
@@ -612,8 +626,8 @@ export function Crm() {
               {sendInv.sent && <p className="text-xs" style={{ color: '#006e00' }}>נשלח אל <span dir="ltr">{sendInv.sent}</span> ✓</p>}
             </div>
             <div className="flex gap-2 flex-wrap">
-              {waNumber(open?.phone) && (
-                <a href={`https://wa.me/${waNumber(open.phone)}?text=${encodeURIComponent(docText(sendInv.doc))}`} target="_blank" rel="noreferrer"
+              {waNumber(sendInv.phone || open?.phone) && (
+                <a href={`https://wa.me/${waNumber(sendInv.phone || open.phone)}?text=${encodeURIComponent(docText(sendInv.doc))}`} target="_blank" rel="noreferrer"
                   className="inline-flex items-center gap-1.5 text-sm rounded-[10px] border border-line px-3 py-2 hover:bg-surface2">
                   <MessageCircle size={15} />פתח בוואטסאפ
                 </a>
