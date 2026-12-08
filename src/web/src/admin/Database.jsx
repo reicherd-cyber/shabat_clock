@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { adminApi } from '../api.js';
-import { Card, Button, Input, ErrorNote, useAsync, niceCeil, Stat, fmtBytes, fmtInt, fmtUptime, fmtWhen, FilterSelect } from '../ui.jsx';
+import { Card, Button, Input, ErrorNote, useAsync, niceCeil, Stat, fmtBytes, fmtInt, fmtUptime, fmtWhen, FilterSelect, useSort, SortTh } from '../ui.jsx';
 
 // What each table holds, in Hebrew, and where its data is browsed in the admin.
 const TABLES_HE = {
@@ -111,6 +111,13 @@ export default function Database() {
     });
   }, [d, q, engine, nonEmpty, sort]);
   const filtering = q || engine || nonEmpty;
+  // A click on a column header sorts the table by that column (on top of the list above).
+  const col = useSort();
+  const tableRows = col.apply(shown, {
+    name: (t) => TABLES_HE[t.name]?.he || t.name, rows: (t) => t.rows, data: (t) => t.data_bytes, index: (t) => t.index_bytes,
+    total: (t) => t.data_bytes + t.index_bytes, per_row: (t) => (t.rows ? (t.data_bytes + t.index_bytes) / t.rows : null),
+    columns: (t) => t.columns, auto: (t) => t.auto_increment, updated: (t) => (t.updated_at ? new Date(t.updated_at).getTime() : null),
+  });
 
   const sum = (k) => shown.reduce((n, t) => n + (t[k] || 0), 0);
   const rows = sum('rows'), data = sum('data_bytes'), index = sum('index_bytes'), free = sum('free_bytes');
@@ -190,19 +197,19 @@ export default function Database() {
         <table className="w-full text-sm">
           <thead>
             <tr className="text-right text-muted border-b border-line">
-              <th className="p-2">טבלה</th>
-              <th className="p-2">שורות</th>
-              <th className="p-2">נתונים</th>
-              <th className="p-2">אינדקסים</th>
-              <th className="p-2">סה״כ</th>
-              <th className="p-2">לשורה</th>
-              <th className="p-2">עמודות / אינדקסים</th>
-              <th className="p-2">מזהה הבא</th>
-              <th className="p-2">עודכן</th>
+              <SortTh k="name" sort={col} className="p-2!">טבלה</SortTh>
+              <SortTh k="rows" sort={col} className="p-2!">שורות</SortTh>
+              <SortTh k="data" sort={col} className="p-2!">נתונים</SortTh>
+              <SortTh k="index" sort={col} className="p-2!">אינדקסים</SortTh>
+              <SortTh k="total" sort={col} className="p-2!">סה״כ</SortTh>
+              <SortTh k="per_row" sort={col} className="p-2!">לשורה</SortTh>
+              <SortTh k="columns" sort={col} className="p-2!">עמודות / אינדקסים</SortTh>
+              <SortTh k="auto" sort={col} className="p-2!">מזהה הבא</SortTh>
+              <SortTh k="updated" sort={col} className="p-2!">עודכן</SortTh>
             </tr>
           </thead>
           <tbody>
-            {shown.map((t) => {
+            {tableRows.map((t) => {
               const meta = TABLES_HE[t.name];
               const total = t.data_bytes + t.index_bytes;
               return (

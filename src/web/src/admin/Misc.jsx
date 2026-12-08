@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
 import { adminApi, adminRole } from '../api.js';
-import { Card, Button, Input, Select, SearchSelect, Badge, Modal, ErrorNote, useAsync, useInterval, DAY_NAMES, channelColorOf, ChannelDot, VERIFY_HE, VERIFY_WARN, FAIL_HE, RangeFilter, rangeStamps, RANGE_LOG, Stat, fmtUptime, FilterSelect } from '../ui.jsx';
+import { Card, Button, Input, Select, SearchSelect, Badge, Modal, ErrorNote, useAsync, useInterval, DAY_NAMES, channelColorOf, ChannelDot, VERIFY_HE, VERIFY_WARN, FAIL_HE, RangeFilter, rangeStamps, RANGE_LOG, Stat, fmtUptime, FilterSelect, useSort, SortTh } from '../ui.jsx';
 import { UserRound, House, Fingerprint, Plus, Trash2, Siren } from 'lucide-react';
 import { startRegistration, browserSupportsWebAuthn } from '@simplewebauthn/browser';
 import { ProviderBalances } from './ProviderBalances.jsx';
@@ -284,7 +284,11 @@ export function CallLogs() {
   }, [userId, from, to]);
 
   const digits = phone.replace(/\D/g, '');
-  const shown = (logs || []).filter((l) => !digits || String(l.phone).replace(/\D/g, '').includes(digits));
+  const sort = useSort();
+  const shown = sort.apply((logs || []).filter((l) => !digits || String(l.phone).replace(/\D/g, '').includes(digits)), {
+    when: (l) => (l.started_at ? new Date(l.started_at).getTime() : null), user: (l) => l.user_name, phone: (l) => l.phone,
+    path: (l) => l.menu_path, outcome: (l) => OUTCOME_LABELS[l.outcome] || l.outcome,
+  });
   const filtering = digits || userId || range !== 'all';
 
   return (
@@ -308,7 +312,7 @@ export function CallLogs() {
         <table className="w-full text-sm">
           <thead>
             <tr className="text-right text-muted border-b border-line">
-              <th className="p-2">מתי</th><th className="p-2">משתמש</th><th className="p-2">טלפון</th><th className="p-2">מסלול תפריט</th><th className="p-2">תוצאה</th>
+              <SortTh k="when" sort={sort} className="p-2!">מתי</SortTh><SortTh k="user" sort={sort} className="p-2!">משתמש</SortTh><SortTh k="phone" sort={sort} className="p-2!">טלפון</SortTh><SortTh k="path" sort={sort} className="p-2!">מסלול תפריט</SortTh><SortTh k="outcome" sort={sort} className="p-2!">תוצאה</SortTh>
             </tr>
           </thead>
           <tbody>
@@ -343,6 +347,11 @@ export function Commands() {
     adminApi.get(`/commands${status ? `?status=${status}` : ''}`).then(setRows).catch(setError);
   }, [status]);
   const title = status === 'pending' ? 'פקודות ממתינות' : status === 'failed' ? 'פקודות שנכשלו (24ש)' : 'כל הפקודות';
+  const sort = useSort();
+  const shown = sort.apply(rows || [], {
+    when: (c) => (c.requested_at ? new Date(c.requested_at).getTime() : null), device: (c) => c.device_name, relay: (c) => c.relay_name,
+    action: (c) => c.action, source: (c) => c.source, status: (c) => c.status,
+  });
   return (
     <div className="space-y-4">
       <h2 className="font-bold text-xl">{title}</h2>
@@ -351,12 +360,12 @@ export function Commands() {
         <table className="w-full text-sm">
           <thead>
             <tr className="text-right text-muted border-b border-line">
-              <th className="p-2">מתי</th><th className="p-2">מכשיר</th><th className="p-2">ערוץ</th>
-              <th className="p-2">פעולה</th><th className="p-2">מקור</th><th className="p-2">סטטוס</th>
+              <SortTh k="when" sort={sort} className="p-2!">מתי</SortTh><SortTh k="device" sort={sort} className="p-2!">מכשיר</SortTh><SortTh k="relay" sort={sort} className="p-2!">ערוץ</SortTh>
+              <SortTh k="action" sort={sort} className="p-2!">פעולה</SortTh><SortTh k="source" sort={sort} className="p-2!">מקור</SortTh><SortTh k="status" sort={sort} className="p-2!">סטטוס</SortTh>
             </tr>
           </thead>
           <tbody>
-            {(rows || []).map((c) => (
+            {shown.map((c) => (
               <tr key={c.id} className="border-b border-line last:border-0">
                 <td className="p-2 whitespace-nowrap">{new Date(c.requested_at).toLocaleString('he-IL')}</td>
                 <td className="p-2">{c.device_name} <span className="text-muted text-xs">{c.owner_name}</span></td>

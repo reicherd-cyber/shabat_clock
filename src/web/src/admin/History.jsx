@@ -1,7 +1,7 @@
 // Admin history: merged commands + call_logs for ALL users, every field filterable.
 import { useEffect, useMemo, useState } from 'react';
 import { adminApi } from '../api.js';
-import { Card, Button, Input, SearchSelect, Badge, ErrorNote, useAsync, VERIFY_HE, VERIFY_WARN, FAIL_HE, RangeFilter, rangeStamps, RANGE_LOG, FilterSelect } from '../ui.jsx';
+import { Card, Button, Input, SearchSelect, Badge, ErrorNote, useAsync, VERIFY_HE, VERIFY_WARN, FAIL_HE, RangeFilter, rangeStamps, RANGE_LOG, FilterSelect, useSort, SortTh } from '../ui.jsx';
 import { MenuPath } from './Misc.jsx';
 
 const SOURCE_HE = { ivr: 'טלפון', web: 'אתר', schedule: 'תזמון', admin: 'מנהל', whatsapp: 'וואטסאפ', system: 'שחזור אוטומטי' };
@@ -16,6 +16,7 @@ export default function AdminHistory() {
   const [devices, setDevices] = useState([]);
   const [relays, setRelays] = useState([]);
   const [items, setItems] = useState(null);
+  const sort = useSort(); // column-header sort of the rows on screen
   const [cursor, setCursor] = useState(null);
   const { busy, error, run, setError } = useAsync();
   const set = (k) => (v) => setF((p) => ({ ...p, [k]: v }));
@@ -135,12 +136,16 @@ export default function AdminHistory() {
         <table className="w-full text-sm">
           <thead>
             <tr className="text-right text-muted border-b border-line">
-              <th className="p-2">מתי</th><th className="p-2">משתמש</th><th className="p-2">סוג</th>
-              <th className="p-2">פירוט</th><th className="p-2">תוצאה</th>
+              <SortTh k="when" sort={sort} className="p-2!">מתי</SortTh><SortTh k="user" sort={sort} className="p-2!">משתמש</SortTh><SortTh k="type" sort={sort} className="p-2!">סוג</SortTh>
+              <SortTh k="detail" sort={sort} className="p-2!">פירוט</SortTh><SortTh k="result" sort={sort} className="p-2!">תוצאה</SortTh>
             </tr>
           </thead>
           <tbody>
-            {(items || []).map((it) => {
+            {sort.apply(items || [], {
+              when: (it) => (it.ts ? new Date(it.ts).getTime() : null), user: (it) => it.data.owner_name, type: (it) => it.type,
+              detail: (it) => (it.type === 'cmd' ? `${it.data.relay_name || ''} ${it.data.device_name || ''}` : it.data.phone),
+              result: (it) => (it.type === 'cmd' ? (STATUS_HE[it.data.status] || it.data.status) : (OUTCOME_HE[it.data.outcome] || it.data.outcome)),
+            }).map((it) => {
               const d = it.data;
               return it.type === 'cmd' ? (
                 <tr key={`cmd:${it.id}`} className="border-b border-line last:border-0">

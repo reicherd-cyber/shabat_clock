@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ShoppingCart, FileText, Plus, Phone, UserRound } from 'lucide-react';
 import { adminApi } from '../api.js';
-import { Card, Button, Input, Modal, ErrorNote, useAsync, SectionHead, FilterSelect, RangeFilter, rangeStamps, RANGE_LOG, Stat } from '../ui.jsx';
+import { Card, Button, Input, Modal, ErrorNote, useAsync, SectionHead, FilterSelect, RangeFilter, rangeStamps, RANGE_LOG, Stat, useSort, SortTh } from '../ui.jsx';
 import { useLeadOrders } from './LeadOrders.jsx';
 
 // Admin הזמנות: every order in one list — who, what, how much, what was paid, what
@@ -53,6 +53,13 @@ export function Orders() {
   });
 
   const filtering = Object.keys(EMPTY).some((k) => f[k] !== EMPTY[k]);
+  const sort = useSort(); // column-header sort of the rows on screen
+  const rows = sort.apply(data?.rows || [], {
+    id: (o) => o.id, date: (o) => (o.created_at ? new Date(o.created_at).getTime() : null), customer: (o) => o.lead_name, what: (o) => o.description,
+    amount: (o) => Number(o.amount), paid: (o) => Number(o.paid), due: (o) => Number(o.due),
+    pay: (o) => PAY_STATE[o.pay_state], status: (o) => ORDER_STATUS[o.status] || o.status,
+    docs: (o) => (o.invoices?.[0]?.number ?? o.proforma?.number ?? null),
+  });
   const t = data?.totals;
 
   return (
@@ -102,21 +109,21 @@ export function Orders() {
         <table className="w-full text-sm">
           <thead className="text-xs text-muted">
             <tr className="border-b border-line">
-              <th className="text-start px-3 py-2 font-medium">מס׳</th>
-              <th className="text-start px-3 py-2 font-medium">תאריך</th>
-              <th className="text-start px-3 py-2 font-medium">לקוח</th>
-              <th className="text-start px-3 py-2 font-medium">מה הוזמן</th>
-              <th className="text-start px-3 py-2 font-medium">סכום</th>
-              <th className="text-start px-3 py-2 font-medium">שולם</th>
-              <th className="text-start px-3 py-2 font-medium">יתרה</th>
-              <th className="text-start px-3 py-2 font-medium">תשלום</th>
-              <th className="text-start px-3 py-2 font-medium">סטטוס</th>
-              <th className="text-start px-3 py-2 font-medium">חשבוניות</th>
+              <SortTh k="id" sort={sort} className="px-3! py-2! text-start font-medium">מס׳</SortTh>
+              <SortTh k="date" sort={sort} className="px-3! py-2! text-start font-medium">תאריך</SortTh>
+              <SortTh k="customer" sort={sort} className="px-3! py-2! text-start font-medium">לקוח</SortTh>
+              <SortTh k="what" sort={sort} className="px-3! py-2! text-start font-medium">מה הוזמן</SortTh>
+              <SortTh k="amount" sort={sort} className="px-3! py-2! text-start font-medium">סכום</SortTh>
+              <SortTh k="paid" sort={sort} className="px-3! py-2! text-start font-medium">שולם</SortTh>
+              <SortTh k="due" sort={sort} className="px-3! py-2! text-start font-medium">יתרה</SortTh>
+              <SortTh k="pay" sort={sort} className="px-3! py-2! text-start font-medium">תשלום</SortTh>
+              <SortTh k="status" sort={sort} className="px-3! py-2! text-start font-medium">סטטוס</SortTh>
+              <SortTh k="docs" sort={sort} className="px-3! py-2! text-start font-medium">חשבוניות</SortTh>
               <th className="px-3 py-2" />
             </tr>
           </thead>
           <tbody>
-            {(data?.rows || []).map((o) => (
+            {rows.map((o) => (
               <tr key={o.id} onClick={() => openOrder(o)}
                 className={`border-b border-line cursor-pointer hover:bg-surface2/50 ${o.status === 'cancelled' ? 'opacity-50' : ''}`}>
                 <td className="px-3 py-2 text-muted">{o.id}</td>

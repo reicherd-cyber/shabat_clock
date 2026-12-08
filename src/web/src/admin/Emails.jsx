@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Mail, AlertTriangle, RefreshCw, ChevronDown, ChevronUp, Bold, Italic, Underline, List, ListOrdered, Link2, Image as ImageIcon, Heading, Paperclip, X, FileText, Eye } from 'lucide-react';
 import { adminApi, tokens } from '../api.js';
-import { Card, Button, Input, SearchSelect, ErrorNote, useAsync, RangeFilter, rangeStamps, RANGE_LOG, FilterSelect, Stat, Badge, StackedDayChart, Modal } from '../ui.jsx';
+import { Card, Button, Input, SearchSelect, ErrorNote, useAsync, RangeFilter, rangeStamps, RANGE_LOG, FilterSelect, Stat, Badge, StackedDayChart, Modal, useSort, SortTh } from '../ui.jsx';
 
 const KIND_HE = { user_otp: 'קוד כניסה למשתמש', admin_otp: 'קוד כניסה למנהל', support_reply: 'תשובה לפנייה', health_alert: 'התראת ניטור', broadcast: 'דיוור', other: 'אחר' };
 const STATUS_HE = { sent: 'נשלח', failed: 'נכשל' };
@@ -153,6 +153,7 @@ export function Emails() {
   const [open, setOpen] = useState(null); // expanded row id
   const [bodies, setBodies] = useState({}); // id → full body, fetched on expand
   const [refreshing, setRefreshing] = useState(null);
+  const sort = useSort(); // column-header sort of the rows on screen
   const { busy, error, run, setError } = useAsync();
   const set = (k) => (v) => setF((p) => ({ ...p, [k]: v }));
   const setEv = (k) => (e) => set(k)(e.target.value);
@@ -335,17 +336,21 @@ ${atts}
         <table className="w-full text-sm">
           <thead className="text-xs text-muted">
             <tr className="border-b border-line">
-              <th className="text-start px-3 py-2 font-medium">זמן</th>
-              <th className="text-start px-3 py-2 font-medium">סוג</th>
-              <th className="text-start px-3 py-2 font-medium">נמען</th>
-              <th className="text-start px-3 py-2 font-medium">נושא</th>
-              <th className="text-start px-3 py-2 font-medium">סטטוס</th>
-              <th className="text-start px-3 py-2 font-medium hidden md:table-cell">ספק</th>
+              <SortTh k="time" sort={sort} className="px-3! py-2! text-start font-medium">זמן</SortTh>
+              <SortTh k="kind" sort={sort} className="px-3! py-2! text-start font-medium">סוג</SortTh>
+              <SortTh k="to" sort={sort} className="px-3! py-2! text-start font-medium">נמען</SortTh>
+              <SortTh k="subject" sort={sort} className="px-3! py-2! text-start font-medium">נושא</SortTh>
+              <SortTh k="status" sort={sort} className="px-3! py-2! text-start font-medium">סטטוס</SortTh>
+              <SortTh k="provider" sort={sort} className="px-3! py-2! text-start font-medium hidden md:table-cell">ספק</SortTh>
               <th className="px-2 py-2" />
             </tr>
           </thead>
           <tbody>
-            {(data?.rows || []).map((r) => {
+            {sort.apply(data?.rows || [], {
+              time: (r) => (r.created_at ? new Date(r.created_at).getTime() : null), kind: (r) => KIND_HE[r.kind] || r.kind,
+              to: (r) => r.to_email, subject: (r) => r.subject, status: (r) => STATUS_HE[r.status] || r.status,
+              provider: (r) => PROVIDER_HE[r.provider] || r.provider,
+            }).map((r) => {
               const isOpen = open === r.id;
               const bad = r.status === 'failed' || BAD_EVENTS.has(r.last_event);
               const body = bodies[r.id];

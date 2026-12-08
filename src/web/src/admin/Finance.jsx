@@ -5,7 +5,7 @@
 // tooltips) as the validator requires.
 import { useEffect, useState } from 'react';
 import { adminApi } from '../api.js';
-import { Card, Button, Input, Select, Badge, Modal, ErrorNote, useAsync, RangeFilter, rangeBounds, ymdLocal, niceCeil, FilterSelect } from '../ui.jsx';
+import { Card, Button, Input, Select, Badge, Modal, ErrorNote, useAsync, RangeFilter, rangeBounds, ymdLocal, niceCeil, FilterSelect, useSort, SortTh } from '../ui.jsx';
 
 const C_INCOME = '#006e00';
 const C_EXPENSE = '#e11d48';
@@ -163,7 +163,11 @@ export default function Finance() {
   const filtering = fKind || fCategory || fRecurrence || fAdmin || search || period !== '12m';
   const admins = data?.admins || [];
   const s = data?.stats;
-  const entries = (data?.entries || []).filter((e) => (showDeleted ? true : !e.deleted_at));
+  const sort = useSort();
+  const entries = sort.apply((data?.entries || []).filter((e) => (showDeleted ? true : !e.deleted_at)), {
+    date: (e) => String(e.entry_date).slice(0, 10), kind: (e) => KIND_HE[e.kind], title: (e) => e.title,
+    admin: (e) => e.admin_name, category: (e) => e.category, amount: (e) => Number(e.amount), recurrence: (e) => REC_HE[e.recurrence],
+  });
   const categories = data?.categories || [];
 
   const save = () => run(async () => {
@@ -251,8 +255,8 @@ export default function Finance() {
         <table className="w-full text-sm">
           <thead>
             <tr className="text-right text-muted border-b border-line">
-              <th className="p-2">תאריך</th><th className="p-2">סוג</th><th className="p-2">שם</th>
-              <th className="p-2">משתמש</th><th className="p-2">קטגוריה</th><th className="p-2">סכום</th><th className="p-2">תדירות</th><th className="p-2"></th>
+              <SortTh k="date" sort={sort} className="p-2!">תאריך</SortTh><SortTh k="kind" sort={sort} className="p-2!">סוג</SortTh><SortTh k="title" sort={sort} className="p-2!">שם</SortTh>
+              <SortTh k="admin" sort={sort} className="p-2!">משתמש</SortTh><SortTh k="category" sort={sort} className="p-2!">קטגוריה</SortTh><SortTh k="amount" sort={sort} className="p-2!">סכום</SortTh><SortTh k="recurrence" sort={sort} className="p-2!">תדירות</SortTh><th className="p-2"></th>
             </tr>
           </thead>
           <tbody>

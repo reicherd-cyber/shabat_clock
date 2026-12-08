@@ -3,7 +3,7 @@
 // bot answered / declined / escalated, free-text routings, containment, AI cost.
 import { useEffect, useState } from 'react';
 import { adminApi } from '../api.js';
-import { Card, ErrorNote, FilterSelect } from '../ui.jsx';
+import { Card, ErrorNote, FilterSelect, useSort, SortTh } from '../ui.jsx';
 
 const TOPIC_HE = {
   device_offline: 'מכשיר מנותק', schedule: 'תזמון', login: 'התחברות', phone: 'מענה קולי', app: 'אפליקציה', other: 'אחר',
@@ -22,7 +22,14 @@ export default function DeskStats() {
     setData(null); setError(null);
     adminApi.get(`/support-desk?weeks=${weeks}`).then(setData).catch(setError);
   }, [weeks]);
-  const rows = data?.rows || [];
+  const sort = useSort();
+  const rows = sort.apply(data?.rows || [], {
+    week: (r) => r.week, tickets: (r) => r.tickets,
+    source: (r) => Object.keys(r.by_source).length, topics: (r) => r.top_topics.length,
+    replied: (r) => r.replied, first: (r) => r.first_reply_median_min, promise: (r) => r.within_promise_share,
+    bot: (r) => r.bot_answered, router: (r) => r.router_calls, commands: (r) => r.command_calls,
+    containment: (r) => r.containment, cost: (r) => r.ai_cost_usd,
+  });
   return (
     <div className="space-y-3">
       <div className="flex items-center gap-2 flex-wrap text-sm">
@@ -40,10 +47,10 @@ export default function DeskStats() {
         <table className="w-full text-sm">
           <thead>
             <tr className="text-right text-muted">
-              <th className="p-2">שבוע</th><th className="p-2">פניות</th><th className="p-2">לפי מקור</th><th className="p-2">נושאים</th>
-              <th className="p-2">נענו</th><th className="p-2">תשובה ראשונה (חציון)</th><th className="p-2">בתוך ההבטחה</th>
-              <th className="p-2">הבוט: ענה / סירב / הסלים</th><th className="p-2">ניתובים</th><th className="p-2">פקודות קוליות</th>
-              <th className="p-2">הכלה</th><th className="p-2">עלות AI ($)</th>
+              <SortTh k="week" sort={sort} className="p-2!">שבוע</SortTh><SortTh k="tickets" sort={sort} className="p-2!">פניות</SortTh><SortTh k="source" sort={sort} className="p-2!">לפי מקור</SortTh><SortTh k="topics" sort={sort} className="p-2!">נושאים</SortTh>
+              <SortTh k="replied" sort={sort} className="p-2!">נענו</SortTh><SortTh k="first" sort={sort} className="p-2!">תשובה ראשונה (חציון)</SortTh><SortTh k="promise" sort={sort} className="p-2!">בתוך ההבטחה</SortTh>
+              <SortTh k="bot" sort={sort} className="p-2!">הבוט: ענה / סירב / הסלים</SortTh><SortTh k="router" sort={sort} className="p-2!">ניתובים</SortTh><SortTh k="commands" sort={sort} className="p-2!">פקודות קוליות</SortTh>
+              <SortTh k="containment" sort={sort} className="p-2!">הכלה</SortTh><SortTh k="cost" sort={sort} className="p-2!">עלות AI ($)</SortTh>
             </tr>
           </thead>
           <tbody>
