@@ -78,6 +78,16 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
   const orderBilling = (o) => { try { return o.billing ? JSON.parse(o.billing) : null; } catch { return null; } };
 
   const changed = async () => { await onChanged?.(); };
+  // Who an order's documents go to: the order's own invoice details, else the sales
+  // card the ORDER belongs to — which is not always `lead`: the customer card merges
+  // the orders of several cards and stamps each with its owner (lead_email / lead_phone).
+  // Mirrors the server's default (services/orderBilling.js invoiceParty).
+  const partyOf = (o) => {
+    const b = o ? orderBilling(o) : null;
+    const own = o && Object.hasOwn(o, 'lead_email') ? { email: o.lead_email, phone: o.lead_phone } : { email: lead?.email, phone: lead?.phone };
+    return { email: b?.email || own.email || '', phone: b?.phone || own.phone || '' };
+  };
+  const orderById = (id) => (lead?.orders || []).find((x) => x.id === id) || null;
   const list = (lead?.orders || []).filter((o) => !only || o.id === only);
   const anyDialog = Boolean(orderForm || payForm || editOrder || delPay || sendInv || proforma || issueInv || payLink);
   // A dialog that closed takes its error with it — it must not resurface on the list.
@@ -166,7 +176,7 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
                   </a>
                 )}
                 {p.doc_url && (
-                  <button type="button" title="שליחת החשבונית ללקוח" onClick={() => { setError(null); setSendInv({ doc: invoiceDoc(p), email: orderBilling(o)?.email || lead?.email || '', phone: orderBilling(o)?.phone || lead?.phone, sent: null, copied: false }); }}
+                  <button type="button" title="שליחת החשבונית ללקוח" onClick={() => { setError(null); setSendInv({ doc: invoiceDoc(p), ...partyOf(o), sent: null, copied: false }); }}
                     className="inline-flex items-center gap-1 text-xs font-semibold rounded-full border border-accent text-accent px-2.5 py-1 hover:bg-surface2 cursor-pointer">
                     <Send size={12} />שלח
                   </button>
@@ -204,7 +214,7 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
                 )}
                 <span className="text-muted text-xs">{ils(o.proforma_amount)} · {fmtD(o.proforma_at)}</span>
                 {proformaNow && o.proforma_url && (
-                  <button type="button" title="שליחת חשבון העסקה ללקוח" onClick={() => { setError(null); setSendInv({ doc: proformaDoc(o), email: orderBilling(o)?.email || lead?.email || '', phone: orderBilling(o)?.phone || lead?.phone, sent: null, copied: false }); }}
+                  <button type="button" title="שליחת חשבון העסקה ללקוח" onClick={() => { setError(null); setSendInv({ doc: proformaDoc(o), ...partyOf(o), sent: null, copied: false }); }}
                     className="inline-flex items-center gap-1 text-xs font-semibold rounded-full border border-accent text-accent px-2.5 py-1 hover:bg-surface2 cursor-pointer">
                     <Send size={12} />שלח
                   </button>
@@ -370,8 +380,8 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
               {sendInv.sent && <p className="text-xs" style={{ color: '#006e00' }}>נשלח אל <span dir="ltr">{sendInv.sent}</span> ✓</p>}
             </div>
             <div className="flex gap-2 flex-wrap">
-              {waNumber(sendInv.phone || lead?.phone) && (
-                <a href={`https://wa.me/${waNumber(sendInv.phone || lead?.phone)}?text=${encodeURIComponent(docText(sendInv.doc))}`} target="_blank" rel="noreferrer"
+              {waNumber(sendInv.phone) && (
+                <a href={`https://wa.me/${waNumber(sendInv.phone)}?text=${encodeURIComponent(docText(sendInv.doc))}`} target="_blank" rel="noreferrer"
                   onClick={() => noteShared('whatsapp')}
                   className="inline-flex items-center gap-1.5 text-sm rounded-[10px] border border-line px-3 py-2 hover:bg-surface2">
                   <MessageCircle size={15} />פתח בוואטסאפ
@@ -416,7 +426,7 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
       <Modal open={!!issueInv} onClose={() => setIssueInv(null)} title="להפיק חשבונית?">
         {issueInv && (
           <div className="space-y-3">
-            <p className="text-sm">תופק חשבונית מס-קבלה בקארדקום על <b>{ils(issueInv.amount)}</b> ({METHODS[issueInv.method]}, {fmtD(issueInv.paid_on)}){lead?.email ? <> ותישלח ל-<span dir="ltr">{lead?.email}</span></> : ''}.</p>
+            <p className="text-sm">תופק חשבונית מס-קבלה בקארדקום על <b>{ils(issueInv.amount)}</b> ({METHODS[issueInv.method]}, {fmtD(issueInv.paid_on)}){partyOf(orderById(issueInv.order_id)).email ? <> ותישלח ל-<span dir="ltr">{partyOf(orderById(issueInv.order_id)).email}</span></> : ''}.</p>
             <p className={`text-xs rounded-[10px] px-3 py-2 ${cardcom.mode === 'test' ? 'bg-[#FEF4D6] text-[#92400E]' : 'bg-off-bg text-off'}`}>
               {cardcom.mode === 'test' ? 'סביבת בדיקות — מסמך בדיקה, לא חשבונית אמיתית.' : 'מסמך חשבונאי אמיתי. אי אפשר למחוק אותו — ביטול רק בחשבונית זיכוי.'}
             </p>
@@ -476,7 +486,7 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
               <label className="flex items-start gap-2 text-sm cursor-pointer border border-line rounded-[10px] px-3 py-2">
                 <input type="checkbox" className="mt-1" checked={payForm.invoice} onChange={(e) => setPayForm({ ...payForm, invoice: e.target.checked })} />
                 <span>
-                  הפק חשבונית מס-קבלה בקארדקום{lead?.email ? <> ושלח ל-<span dir="ltr">{lead?.email}</span></> : ''}
+                  הפק חשבונית מס-קבלה בקארדקום{partyOf(orderById(payForm.orderId)).email ? <> ושלח ל-<span dir="ltr">{partyOf(orderById(payForm.orderId)).email}</span></> : ''}
                   <span className="block text-xs text-muted">{cardcom.mode === 'test' ? 'סביבת בדיקות — מסמך בדיקה, לא חשבונית אמיתית.' : 'מסמך חשבונאי אמיתי — ביטול רק בחשבונית זיכוי.'}</span>
                 </span>
               </label>

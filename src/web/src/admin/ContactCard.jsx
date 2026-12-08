@@ -76,7 +76,9 @@ export function ContactCard() {
       const leads = await Promise.all(ids.map((id) => adminApi.get(`/crm/leads/${id}`)));
       if (seq !== loadSeq.current) return;
       const base = leads.find((l) => l.id === main) || leads[0] || null;
-      setOrderLead(base && { ...base, orders: leads.flatMap((l) => l.orders || []).sort((a, b) => b.id - a.id) });
+      // Each order keeps its OWN sales card's contact details — documents of an order from
+      // another card must not default to this card's email / phone.
+      setOrderLead(base && { ...base, orders: leads.flatMap((l) => (l.orders || []).map((o) => ({ ...o, lead_email: l.email || '', lead_phone: l.phone || '' }))).sort((a, b) => b.id - a.id) });
       setOrdersError(null);
     } catch (e) {
       if (seq !== loadSeq.current) return;
