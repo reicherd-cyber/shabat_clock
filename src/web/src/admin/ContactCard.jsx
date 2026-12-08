@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { CallButton } from './CallButton.jsx';
 import { CallRecordings } from './CallRecordings.jsx';
+import { useLeadOrders } from './LeadOrders.jsx';
 
 // כרטיס לקוח — הכול על אדם אחד במקום אחד: כל השיחות, הוואטסאפ, הפניות וההזמנות
 // שלו על ציר-זמן אחד, גם אם מעולם לא נפתח לו חשבון. נפתח לפי משתמש רשום (?user=),
@@ -48,6 +49,8 @@ export function ContactCard() {
   const seedKey = `user=${user || ''}&lead=${lead || ''}&phone=${phone || ''}`;
 
   const [card, setCard] = useState(null);
+  // The sales card (with orders + payments) the orders tab works on — see order_lead_id.
+  const [orderLead, setOrderLead] = useState(null);
   const [fKind, setFKind] = useState('');
   const [fPeriod, setFPeriod] = useState('');
   const [search, setSearch] = useState('');
@@ -58,9 +61,20 @@ export function ContactCard() {
     if (user) p.set('user', user);
     if (lead) p.set('lead', lead);
     if (phone) p.set('phone', phone);
-    setCard(await adminApi.get(`/contact?${p}`));
+    const c = await adminApi.get(`/contact?${p}`);
+    setCard(c);
+    const lid = c?.identity?.order_lead_id;
+    setOrderLead(lid ? await adminApi.get(`/crm/leads/${lid}`).catch(() => null) : null);
   };
-  useEffect(() => { setCard(null); refresh().catch(setError); }, [seedKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Orders tab: the same list and actions as the sales card (new / edit order, payment,
+  // invoice, proforma, pay link). Any change reloads the whole card — counts and money too.
+  const orders = useLeadOrders({
+    lead: orderLead,
+    userId: card?.identity?.user?.id || null,
+    onChanged: () => refresh(),
+    onLeadCreated: () => refresh(),
+  });
+  useEffect(() => { setCard(null); setOrderLead(null); refresh().catch(setError); }, [seedKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (error && !card) return <div className="space-y-4"><SectionHead title="כרטיס לקוח" /><ErrorNote error={error} /></div>;
   if (!card) return <div className="space-y-4"><SectionHead title="כרטיס לקוח" /><p className="text-muted p-8 text-center">טוען…</p></div>;
@@ -104,13 +118,6 @@ export function ContactCard() {
             <div className="mt-2 flex flex-wrap gap-2 text-sm">
               {isUser && <Link to={`/admin/users?q=${encodeURIComponent(primaryPhone || identity.name)}`} className="text-accent-dk hover:underline inline-flex items-center gap-1"><UserIcon size={13} />חשבון המשתמש</Link>}
               {identity.lead && <Link to={`/admin/crm?q=${encodeURIComponent(primaryPhone || identity.lead.name)}`} className="text-accent-dk hover:underline inline-flex items-center gap-1"><ExternalLink size={13} />פתח ב-CRM</Link>}
-              {/* A new order for this person. A registered customer → always the sales card LINKED to
-                  their account (found or opened by user id), so the order shows in their own orders page —
-                  the card's lead may be a phone-matched one with no account. Otherwise → the lead's card. */}
-              {(identity.lead || identity.user) && (
-                <Link to={identity.user ? `/admin/crm?user=${identity.user.id}&order=new` : `/admin/crm?open=${identity.lead.id}&order=new`}
-                  className="text-accent-dk hover:underline inline-flex items-center gap-1 font-medium"><ShoppingCart size={13} />הזמנה חדשה</Link>
-              )}
             </div>
           </div>
           <CallButton phones={identity.phones} lead={identity.lead?.id || null} user={identity.user?.id || null} onDone={refresh} />
@@ -141,6 +148,10 @@ export function ContactCard() {
           {finance.balance <= 0 && finance.billed > 0 && <b style={{ color: GREEN }}>שולם במלואו ✓</b>}
         </Card>
       )}
+
+      {/* לשונית הזמנות: ההזמנות עצמן עם כל הפעולות — הזמנה חדשה (+), עריכה, תשלום,
+          חשבונית (הפקה / הצגה / שליחה), חשבון עסקה וקישור לתשלום. ציר הזמן נשאר מתחת. */}
+      {fKind === 'order' && <Card>{orders.section}</Card>}
 
       {/* סינון ציר הזמן */}
       <div className="flex gap-2 flex-wrap items-center">
@@ -182,6 +193,8 @@ export function ContactCard() {
           })
         )}
       </Card>
+
+      {orders.modals}
     </div>
   );
 }

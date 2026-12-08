@@ -216,6 +216,15 @@ export async function contactCard(seed) {
   const billed = orders.filter((o) => o.status !== 'cancelled').reduce((s, o) => s + Number(o.amount || 0), 0);
   const paid = timeline.filter((t) => t.kind === 'payment').reduce((s, t) => s + Number(t.meta.amount || 0), 0);
 
+  // The sales card the orders tab works on: a registered customer's own card (the
+  // one LINKED to the account — where their orders must be written to show in
+  // their panel), else the contact's card. null = none yet (opened on first order).
+  let orderLeadId = lead?.id || null;
+  if (user) {
+    const [own] = await query('SELECT id FROM crm_leads WHERE user_id = ? AND deleted_at IS NULL ORDER BY id LIMIT 1', [user.id]);
+    orderLeadId = own?.id || orderLeadId;
+  }
+
   return {
     identity: {
       kind: user ? 'user' : 'lead',
@@ -223,6 +232,7 @@ export async function contactCard(seed) {
       phones,
       user: user || null,
       lead: lead || null,
+      order_lead_id: orderLeadId,
     },
     counts,
     finance: { billed, paid, balance: billed - paid },
