@@ -124,6 +124,17 @@ export const env = {
     voiceId: process.env.ELEVENLABS_VOICE_ID || '', // a settings override (ivr.tts_voice_id) wins
   },
 
+  // Recordings page "publish to production" pressed on the dev server. Dev and
+  // production have separate databases, so dev cannot write production's settings
+  // itself: it asks the production server to do the publish (services/ivrAudio.js,
+  // POST /api/v1/internal/recordings/publish). The SAME secret goes in both .env
+  // files; the URL only in dev's (e.g. http://127.0.0.1:3001). Empty = a publish
+  // from dev is refused with a clear message instead of half-happening.
+  recordingsPublish: {
+    url: (process.env.RECORDINGS_PUBLISH_URL || '').replace(/\/+$/, ''),
+    secret: process.env.RECORDINGS_PUBLISH_SECRET || '',
+  },
+
   // WhatsApp bot on the business number (Meta Cloud API). Empty token = outbound
   // messages are logged to the console instead of sent (dev). appSecret signs
   // every webhook body; verifyToken is the string pasted into the Meta app's

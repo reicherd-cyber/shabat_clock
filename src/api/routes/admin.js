@@ -1183,7 +1183,7 @@ adminRouter.post('/recordings/:key/text', requireSuperadmin, async (req, res, ne
 // Promote a dev-only recording to production (replaces the live Yemot file).
 adminRouter.post('/recordings/:key/publish', requireSuperadmin, async (req, res, next) => {
   try {
-    const out = await publishDevToProd(req.params.key);
+    const out = await publishDevToProd(req.params.key, { adminId: req.auth.adminId });
     await audit(req, 'publish_to_prod', 'ivr_recording', null, { key: out.key, text: out.text, voice: out.voice });
     res.json(out);
   } catch (e) { next(e); }
@@ -1192,7 +1192,7 @@ adminRouter.post('/recordings/:key/publish', requireSuperadmin, async (req, res,
 // Promote every dev override to production at once (the UI confirms first).
 adminRouter.post('/recordings/publish-all', requireSuperadmin, async (req, res, next) => {
   try {
-    const results = await publishAllDevToProd();
+    const results = await publishAllDevToProd({ adminId: req.auth.adminId });
     await audit(req, 'publish_all', 'ivr_recording', null, {
       published: results.filter((r) => r.ok).map((r) => r.key),
       failed: results.filter((r) => !r.ok).map((r) => r.key),

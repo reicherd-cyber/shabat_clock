@@ -13,6 +13,7 @@ import { userRouter } from './api/routes/user.js';
 import { adminRouter } from './api/routes/admin.js';
 import { accessLevelRouter } from './api/routes/accessLevel.js';
 import { payRouter } from './api/routes/pay.js';
+import { internalRouter } from './api/routes/internal.js';
 import { readOnlyGuard } from './api/readOnly.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -101,6 +102,7 @@ export function createApp() {
   app.use(ivrRouter); // GET /ivr — Yemot webhook (30 req/min/phone)
   // Public pay page + Cardcom webhook (token-addressed, no login) — before the
   // routers that demand a session.
+  app.use('/api/v1', internalRouter); // server-to-server, shared-secret (dev → prod publish)
   app.use('/api/v1', payRouter);
   app.use('/api/v1', authRouter);
   // adminRouter's specific /api/v1/admin prefix MUST be mounted before the catch-all
