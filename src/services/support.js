@@ -64,13 +64,21 @@ const SYSTEM = `אתה נציג תמיכה של זימנא — "בית כשר ח
 - אל תמציא מסכים, כפתורים או יכולות שלא ברשימה.
 - קבע can_answer=false כשנדרש טיפול אנושי: תקלת חומרה שלא נפתרה בצעדים, שינוי בחשבון שהמשתמש לא יכול לעשות לבד, חיובים ותשלומים, החרגת קו מסונן, או שאלה שאינה קשורה למערכת.`;
 
+// On the phone the answer is READ ALOUD and rendered to speech first — every
+// extra sentence is seconds of silence before the caller hears anything, and a
+// numbered list is unlistenable. Sent as a second system block, after the cached
+// knowledge base, so the cache prefix is the same for every source.
+const PHONE_STYLE = `התשובה תוקרא בקול בשיחת טלפון. כתוב אותה כדיבור רציף וטבעי: עד שלושה משפטים קצרים, לכל היותר כ-250 תווים, בלי מספור, בלי רשימות, בלי סוגריים, סימנים או קיצורים. תן רק את הצעד החשוב ביותר, או שניים. אם דרוש הסבר ארוך יותר, הפנה בקצרה לעמוד העזרה באתר.`;
+
 const REUSE_DAYS = 30;
 
 // The same question (after whitespace/punctuation normalisation) answered by
 // the model within the window → the stored answer. Only positive answers are
 // reused: a decline may have been a transient refusal, and the knowledge base
 // may have grown since.
-async function reusableAnswer(clean) {
+// A phone answer is written to be spoken and a written one to be read (numbered
+// steps) — each is reused only on its own side.
+async function reusableAnswer(clean, { spoken = false } = {}) {
   const key = normalizeQuestion(clean);
   if (key.length < 6) return null;
   const rows = await query(
@@ -78,9 +86,10 @@ async function reusableAnswer(clean) {
       WHERE kind = 'support' AND answered = 1 AND answer IS NOT NULL
         AND model NOT IN ('rules', 'cache')
         AND created_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY)
+        AND (source <=> 'phone') = ?
         AND text LIKE ?
       ORDER BY id DESC LIMIT 20`,
-    [REUSE_DAYS, `%${key.slice(0, 40)}%`],
+    [REUSE_DAYS, spoken ? 1 : 0, `%${key.slice(0, 40)}%`],
   );
   const hit = rows.find((r) => normalizeQuestion(r.text) === key);
   return hit ? hit.answer : null;
@@ -124,7 +133,8 @@ export async function answerSupportQuestion({ userId, text, source = 'web', phon
   if (!(await aiAllowed({ userId, kind: 'support' }))) return { can_answer: false, answer: null };
 
   // 2. Repeated question — the answer the model already gave.
-  const reused = await reusableAnswer(clean).catch(() => null);
+  const spoken = source === 'phone';
+  const reused = await reusableAnswer(clean, { spoken }).catch(() => null);
   if (reused) {
     log({ answer: reused, answered: true, model: 'cache' });
     return { can_answer: true, answer: reused };
@@ -140,7 +150,10 @@ export async function answerSupportQuestion({ userId, text, source = 'web', phon
     max_tokens: 1024,
     ...quickAnswerParams(model),
     output_config: { ...(quickAnswerParams(model).output_config || {}), format: { type: 'json_schema', schema: SCHEMA } },
-    system: [{ type: 'text', text: SYSTEM, cache_control: { type: 'ephemeral' } }],
+    system: [
+      { type: 'text', text: SYSTEM, cache_control: { type: 'ephemeral' } },
+      ...(spoken ? [{ type: 'text', text: PHONE_STYLE }] : []),
+    ],
     messages: [{ role: 'user', content: clean }],
   });
 

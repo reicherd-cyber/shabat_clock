@@ -91,6 +91,52 @@ async function nluInterpret(session, text, { prevText = null } = {}) {
   return nluDeliver(session, first);
 }
 
+// The service assistant's spoken answer (שירות → 1): the model writes it, then the
+// premium voice renders it to a clip — together usually well under the ack window,
+// but a long answer has taken 25s. Same shape as the voice order above: answered
+// inline when ready in time; otherwise the caller hears "קיבלתי, מעבד את הבקשה"
+// and the answer is delivered on Yemot's poll-back (SVC_WAIT) — never a dead line.
+const SVC_ACK_MS = 15_000;
+async function svcAssist(session, spoken) {
+  const pending = (async () => {
+    const a = await answerSupportQuestion({ userId: session.userId, text: spoken, source: 'phone', phone: session.phone });
+    if (!a?.can_answer || !a.answer) return { answerText: null };
+    const answerText = String(a.answer).slice(0, 900);
+    // Premium TTS when enabled (ivr.tts_provider), else null → Yemot's own TTS reads the text.
+    const clip = await ttsToYemot(answerText, { userId: session.userId, phone: session.phone, source: 'phone' });
+    return { answerText, clip };
+  })().then((r) => ({ ok: true, ...r }), (e) => ({ ok: false, e }));
+  let ackTimer;
+  const first = await Promise.race([
+    pending,
+    new Promise((resolve) => { ackTimer = setTimeout(resolve, SVC_ACK_MS, null); }),
+  ]);
+  clearTimeout(ackTimer);
+  if (first === null) {
+    session.data.svcPromise = pending;
+    session.state = 'SVC_WAIT';
+    await appendPath(session.callLogId, 'svc_assist_wait');
+    return say(await speak('ivr.nlu_thinking', {}, 'קיבלתי, מעבד את הבקשה'));
+  }
+  return svcAssistDeliver(session, first);
+}
+
+async function svcAssistDeliver(session, out) {
+  if (!out.ok) console.error('IVR service assist error:', out.e?.message);
+  // The assistant couldn't help → straight to a message for a callback.
+  if (!out.ok || !out.answerText) {
+    await appendPath(session.callLogId, 'svc_assist_miss');
+    return serviceLeaveMessage(session, [{ t: 'לא הצלחתי לפתור את זה הפעם.' }]);
+  }
+  await appendPath(session.callLogId, 'svc_assist_hit');
+  session.state = 'SVC_HELPED';
+  // A clip ref plays as { f }, the fallback as { t }.
+  return ask([
+    out.clip ? { f: out.clip } : { t: `${out.answerText},` },
+    ...await speak('ivr.svc_helped', {}, 'האם זה עזר? אם כן הקישו 1, להשארת הודעה ונחזור אליכם הקישו 2'),
+  ]);
+}
+
 // Interpretation finished — build the next IVR response: confirmation read, guided
 // re-listen, or error. Shared by the fast inline path (model answered within the
 // ack window) and the NLU_WAIT poll-back path.
@@ -1010,29 +1056,15 @@ ivrRouter.get(['/ivr', '/ivr/:token'], async (req, res, next) => {
           }
           return res.send(await serviceLeaveMessage(session, [{ t: 'לא שמעתי בקשה.' }]));
         }
-        let a;
-        try {
-          a = await answerSupportQuestion({ userId: session.userId, text: spoken, source: 'phone', phone: session.phone });
-        } catch (e) {
-          console.error('IVR service assist error:', e.message);
-          a = null;
-        }
-        // The assistant couldn't help → straight to a message for a callback.
-        if (!a?.can_answer || !a.answer) {
-          await appendPath(session.callLogId, 'svc_assist_miss');
-          return res.send(await serviceLeaveMessage(session, [{ t: 'לא הצלחתי לפתור את זה הפעם.' }]));
-        }
-        await appendPath(session.callLogId, 'svc_assist_hit');
-        session.state = 'SVC_HELPED';
-        // Render the assistant's answer with the premium TTS when enabled
-        // (ivr.tts_provider), else let Yemot's own TTS read the text. A clip ref
-        // plays as { f }, the fallback as { t }.
-        const answerText = String(a.answer).slice(0, 900);
-        const clip = await ttsToYemot(answerText, { userId: session.userId, phone: session.phone, source: 'phone' });
-        return res.send(ask([
-          clip ? { f: clip } : { t: `${answerText},` },
-          ...await speak('ivr.svc_helped', {}, 'האם זה עזר? אם כן הקישו 1, להשארת הודעה ונחזור אליכם הקישו 2'),
-        ]));
+        // Answered inline when ready within the ack window; a slower answer is
+        // announced and delivered on the poll-back (SVC_WAIT).
+        return res.send(await svcAssist(session, spoken));
+      }
+      case 'SVC_WAIT': {
+        const pending = session.data.svcPromise;
+        session.data.svcPromise = null;
+        if (!pending) return res.send(await mainMenu(session));
+        return res.send(await svcAssistDeliver(session, await pending));
       }
       case 'SVC_HELPED': {
         if (input === '1') {
