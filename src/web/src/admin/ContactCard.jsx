@@ -104,9 +104,11 @@ export function ContactCard() {
             <div className="mt-2 flex flex-wrap gap-2 text-sm">
               {isUser && <Link to={`/admin/users?q=${encodeURIComponent(primaryPhone || identity.name)}`} className="text-accent-dk hover:underline inline-flex items-center gap-1"><UserIcon size={13} />חשבון המשתמש</Link>}
               {identity.lead && <Link to={`/admin/crm?q=${encodeURIComponent(primaryPhone || identity.lead.name)}`} className="text-accent-dk hover:underline inline-flex items-center gap-1"><ExternalLink size={13} />פתח ב-CRM</Link>}
-              {/* A new order for this person: on their sales card if they have one, else one is opened for the account. */}
+              {/* A new order for this person. A registered customer → always the sales card LINKED to
+                  their account (found or opened by user id), so the order shows in their own orders page —
+                  the card's lead may be a phone-matched one with no account. Otherwise → the lead's card. */}
               {(identity.lead || identity.user) && (
-                <Link to={identity.lead ? `/admin/crm?open=${identity.lead.id}&order=new` : `/admin/crm?user=${identity.user.id}&order=new`}
+                <Link to={identity.user ? `/admin/crm?user=${identity.user.id}&order=new` : `/admin/crm?open=${identity.lead.id}&order=new`}
                   className="text-accent-dk hover:underline inline-flex items-center gap-1 font-medium"><ShoppingCart size={13} />הזמנה חדשה</Link>
               )}
             </div>

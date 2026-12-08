@@ -370,6 +370,8 @@ async function runRead(name, input, ctx) {
       if (input.notes !== undefined) f.notes = input.notes || null;
       if (input.deleted !== undefined) f.deleted_at = input.deleted ? new Date() : null;
       if (!Object.keys(f).length) throw new Error('אין מה לעדכן');
+      // a changed description or amount retires the proforma on file (see admin PATCH /crm/orders/:id)
+      if (f.description !== undefined || f.amount !== undefined) Object.assign(f, { proforma_number: null, proforma_url: null, proforma_amount: null, proforma_at: null, proforma_sent_at: null });
       f.updated_at = new Date(); f.updated_by = actor;
       const r = await query(`UPDATE crm_orders SET ${Object.keys(f).map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, [...Object.values(f), id]);
       if (!r.affectedRows) throw new Error(`אין הזמנה #${id}`);

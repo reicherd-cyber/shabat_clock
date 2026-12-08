@@ -2,7 +2,7 @@
 // (api/routes/admin.js) and the admin assistant (adminAssistant.js: WhatsApp
 // and the phone) write the very same rows the very same way (2026-11-01).
 // `actor` is the audit stamp ('admin:<id>'); the caller logs the action.
-import { query } from '../db/pool.js';
+import { query, withNamedLock } from '../db/pool.js';
 import { errors } from '../config/errors.js';
 import { normalizePhone } from './phone.js';
 
@@ -51,7 +51,14 @@ export async function findLeads(q, { limit = 8 } = {}) {
 
 // The sales card of an EXISTING system user (one live lead per user), opened from
 // the account's own details when there is none yet. Returns { id, created, name }.
+// Find-or-create under a per-user lock: two requests at once (two admins, a double
+// press, the customer ordering at that moment) must not each open a card.
 export async function leadForUser(userId, actor = null) {
+  const r = await withNamedLock(`crm_lead_user_${Number(userId)}`, 10, () => leadForUserLocked(userId, actor));
+  if (!r.locked) throw errors.validation('כרטיס הלקוח נפתח כרגע — נסו שוב בעוד רגע');
+  return r.value;
+}
+async function leadForUserLocked(userId, actor = null) {
   const [u] = await query(
     `SELECT u.id, u.full_name, u.email,
             (SELECT GROUP_CONCAT(p.phone ORDER BY p.is_primary DESC, p.id SEPARATOR ', ')

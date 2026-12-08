@@ -2090,6 +2090,9 @@ adminRouter.patch('/crm/orders/:id', requireWrite, async (req, res, next) => {
     if (req.body?.notes !== undefined) f.notes = req.body.notes || null;
     if (req.body?.deleted !== undefined) f.deleted_at = req.body.deleted ? new Date() : null;
     if (!Object.keys(f).length) throw errors.validation('nothing to update');
+    // The proforma on file describes the order as it WAS: a new description or
+    // amount makes it a different document — drop it (Cardcom keeps its copy).
+    if (f.description !== undefined || f.amount !== undefined) Object.assign(f, PROFORMA_CLEARED);
     f.updated_at = new Date();
     f.updated_by = adminActor(req);
     const r = await query(
@@ -2230,6 +2233,8 @@ adminRouter.post('/crm/payments/:id/send-invoice', requireWrite, async (req, res
   } catch (e) { next(e); }
 });
 
+const PROFORMA_CLEARED = { proforma_number: null, proforma_url: null, proforma_amount: null, proforma_at: null, proforma_sent_at: null };
+
 // Issue a proforma (חשבון עסקה) for what is still due on an order — a Cardcom
 // document asking for payment, before any payment. Not sent by itself: the office
 // sends it from the order card (email / WhatsApp / link). Issuing again replaces
@@ -2247,7 +2252,7 @@ adminRouter.post('/crm/orders/:id/proforma', requireWrite, async (req, res, next
         throw e;
       }
       try {
-        await query('UPDATE crm_orders SET proforma_number = ?, proforma_url = ?, proforma_amount = ?, proforma_at = UTC_TIMESTAMP() WHERE id = ?',
+        await query('UPDATE crm_orders SET proforma_number = ?, proforma_url = ?, proforma_amount = ?, proforma_at = UTC_TIMESTAMP(), proforma_sent_at = NULL WHERE id = ?',
           [doc.doc_number, doc.doc_url, doc.amount, id]);
       } catch (e) {
         console.error(`[cardcom] proforma ${doc.doc_number} issued for order ${id} but not saved: ${e.message}`);
@@ -2258,7 +2263,11 @@ adminRouter.post('/crm/orders/:id/proforma', requireWrite, async (req, res, next
       return doc;
     });
     if (!r.locked) throw errors.validation('חשבון העסקה כבר בהפקה — המתינו לסיום');
-    res.status(201).json({ proforma_number: r.value.doc_number, proforma_url: r.value.doc_url, proforma_amount: r.value.amount });
+    // A payment may have landed while Cardcom was answering — say so instead of
+    // handing back a document that is already out of date.
+    const now = await orderWithLead('o.id = ?', id);
+    const stale = !now || now.order.status === 'cancelled' || Math.abs(Number(now.due) - Number(r.value.amount)) >= 0.005;
+    res.status(201).json({ proforma_number: r.value.doc_number, proforma_url: r.value.doc_url, proforma_amount: r.value.amount, stale });
   } catch (e) { next(e); }
 });
 
@@ -2297,8 +2306,26 @@ adminRouter.post('/crm/orders/:id/send-proforma', requireWrite, async (req, res,
       text: `שלום ${name},\nחשבון עסקה מספר ${o.proforma_number} על סך ₪${amount}:\n${o.proforma_url}${payUrl ? `\n\nלתשלום בכרטיס אשראי:\n${payUrl}` : ''}\n\nחשבונית מס-קבלה תישלח לאחר התשלום.\n\nזימנא`,
       html: buildEmailHtml(bodyHtml, { assetBase }), kind: 'other', userId: lead.user_id || null, adminId: req.auth?.adminId ?? null, ref: `proforma:${o.proforma_number}`, from,
     });
+    await query('UPDATE crm_orders SET proforma_sent_at = COALESCE(proforma_sent_at, UTC_TIMESTAMP()) WHERE id = ?', [id]);
     audit(req, 'crm_proforma_send', 'crm_order', id, { after: { email: to, doc_number: o.proforma_number } });
     res.json({ sent: true, to });
+  } catch (e) { next(e); }
+});
+
+// The office shared the proforma another way (WhatsApp, a copied link): from now on
+// the customer's own orders page shows it too. Only a current proforma can be shared.
+adminRouter.post('/crm/orders/:id/proforma-shared', requireWrite, async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const found = await orderWithLead('o.id = ?', id);
+    if (!found) throw errors.notFound();
+    const [o] = await query('SELECT status, proforma_number, proforma_amount, proforma_sent_at FROM crm_orders WHERE id = ?', [id]);
+    if (!proformaCurrent(o, found.due)) throw errors.validation('חשבון העסקה אינו עדכני — הפיקו חדש');
+    if (!o.proforma_sent_at) {
+      await query('UPDATE crm_orders SET proforma_sent_at = UTC_TIMESTAMP() WHERE id = ? AND proforma_sent_at IS NULL', [id]);
+      audit(req, 'crm_proforma_send', 'crm_order', id, { after: { via: String(req.body?.via || 'link').slice(0, 20), doc_number: o.proforma_number } });
+    }
+    res.json({ ok: true });
   } catch (e) { next(e); }
 });
 

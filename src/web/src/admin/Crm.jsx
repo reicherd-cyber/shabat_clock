@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { adminApi } from '../api.js';
 import { Card, Button, Input, Select, Modal, ErrorNote, useAsync, SectionHead, FilterSelect, SearchSelect } from '../ui.jsx';
@@ -82,11 +82,13 @@ export function Crm() {
   // — a payment's invoice, or an order's proforma (חשבון עסקה).
   const [sendInv, setSendInv] = useState(null);
   const invoiceDoc = (p) => ({ title: 'חשבונית', what: 'חשבונית מס-קבלה', number: p.doc_number, url: p.doc_url, endpoint: `/crm/payments/${p.id}/send-invoice` });
-  const proformaDoc = (o) => ({ title: 'חשבון עסקה', what: 'חשבון עסקה', number: o.proforma_number, url: o.proforma_url, endpoint: `/crm/orders/${o.id}/send-proforma` });
+  const proformaDoc = (o) => ({ title: 'חשבון עסקה', what: 'חשבון עסקה', number: o.proforma_number, url: o.proforma_url, endpoint: `/crm/orders/${o.id}/send-proforma`, shared: `/crm/orders/${o.id}/proforma-shared` });
   const [proforma, setProforma] = useState(null); // order awaiting the 'issue a proforma' confirmation
   const [issueInv, setIssueInv] = useState(null); // payment pending 'issue invoice now' confirmation
   // wa.me wants an international number without + or leading zero.
   const waNumber = (phone) => { const d = String(phone || '').split(',')[0].replace(/\D/g, ''); return d.startsWith('0') ? `972${d.slice(1)}` : d; };
+  // A proforma shared by WhatsApp or a copied link counts as sent (the customer's page shows it from then on).
+  const noteShared = (via) => { if (sendInv?.doc.shared) adminApi.post(sendInv.doc.shared, { via }).catch(() => {}); };
   const docText = (d) => `שלום, ${d.what === 'חשבון עסקה' ? 'מצורף' : 'מצורפת'} ${d.what} מספר ${d.number} מזימנא: ${d.url}`;
 
   // Order form helpers: quantities per catalog key; the total is display-only — the
@@ -130,24 +132,31 @@ export function Crm() {
   //                                 user's sales card, then the order form
   //   ?order=new                   (orders list "הזמנה חדשה") → pick the customer first
   const [sp, setSp] = useSearchParams();
+  const deepLinkDone = useRef(false);
   useEffect(() => {
     const id = Number(sp.get('open'));
     const uid = Number(sp.get('user'));
     const wantOrder = sp.get('order') === 'new';
     if (!(Number.isInteger(id) && id > 0) && !wantOrder) return;
-    setSp({}, { replace: true });
-    if (Number.isInteger(id) && id > 0) {
-      run(async () => {
-        setOpen(await adminApi.get(`/crm/leads/${id}`));
-        if (wantOrder) setOrderForm(newOrderForm());
-      });
-    } else if (Number.isInteger(uid) && uid > 0) {
+    if (deepLinkDone.current) return; // once — React re-runs mount effects in development
+    deepLinkDone.current = true;
+    // Consume only our own parameters; a filter that came along (?q=…) stays.
+    const rest = new URLSearchParams(sp);
+    ['open', 'user', 'order'].forEach((k) => rest.delete(k));
+    setSp(rest, { replace: true });
+    // run() shows the error itself (ErrorNote) and rethrows — nothing more to do with it here.
+    if (wantOrder && Number.isInteger(uid) && uid > 0) {
       run(async () => {
         const r = await adminApi.post('/crm/leads/for-user', { user_id: uid });
         setOpen(await adminApi.get(`/crm/leads/${r.id}`));
         setOrderForm(newOrderForm());
         await refresh();
-      });
+      }).catch(() => {});
+    } else if (Number.isInteger(id) && id > 0) {
+      run(async () => {
+        setOpen(await adminApi.get(`/crm/leads/${id}`));
+        if (wantOrder) setOrderForm(newOrderForm());
+      }).catch(() => {});
     } else {
       setPickUser({ userId: '' });
     }
@@ -651,16 +660,17 @@ export function Crm() {
             <div className="flex gap-2 flex-wrap">
               {waNumber(sendInv.phone || open?.phone) && (
                 <a href={`https://wa.me/${waNumber(sendInv.phone || open.phone)}?text=${encodeURIComponent(docText(sendInv.doc))}`} target="_blank" rel="noreferrer"
+                  onClick={() => noteShared('whatsapp')}
                   className="inline-flex items-center gap-1.5 text-sm rounded-[10px] border border-line px-3 py-2 hover:bg-surface2">
                   <MessageCircle size={15} />פתח בוואטסאפ
                 </a>
               )}
               <button type="button" className="inline-flex items-center gap-1.5 text-sm rounded-[10px] border border-line px-3 py-2 hover:bg-surface2 cursor-pointer"
-                onClick={async () => { try { await navigator.clipboard.writeText(sendInv.doc.url); setSendInv({ ...sendInv, copied: true }); } catch { /* ignore */ } }}>
+                onClick={async () => { try { await navigator.clipboard.writeText(sendInv.doc.url); setSendInv({ ...sendInv, copied: true }); noteShared('link'); } catch { /* ignore */ } }}>
                 {sendInv.copied ? <Check size={15} /> : <Copy size={15} />}{sendInv.copied ? 'הקישור הועתק' : 'העתק קישור'}
               </button>
             </div>
-            <p className="text-xs text-muted">וואטסאפ נפתח עם הודעה מוכנה למספר של הלקוח — השליחה עצמה בלחיצה שלכם.</p>
+            <p className="text-xs text-muted">וואטסאפ נפתח עם הודעה מוכנה למספר של הלקוח — השליחה עצמה בלחיצה שלכם.{sendInv.doc.shared ? ' אחרי שליחה בכל אחת מהדרכים, חשבון העסקה מופיע גם ללקוח בעמוד ההזמנות שלו באתר.' : ''}</p>
             <ErrorNote error={error} />
           </div>
         )}
@@ -671,7 +681,7 @@ export function Crm() {
         {proforma && (
           <div className="space-y-3">
             <p className="text-sm">יופק בקארדקום חשבון עסקה על היתרה לתשלום, <b>{ils(proforma.left)}</b>, עבור ״{proforma.description}״.</p>
-            <p className="text-sm text-muted">חשבון עסקה הוא בקשה לתשלום ואינו חשבונית מס — חשבונית מס-קבלה מופקת כרגיל כשהתשלום נרשם. המסמך לא נשלח ללקוח מעצמו: אחרי ההפקה שולחים אותו מכאן בלחיצה על ״שלח״.</p>
+            <p className="text-sm text-muted">חשבון עסקה הוא בקשה לתשלום ואינו חשבונית מס — חשבונית מס-קבלה מופקת כרגיל כשהתשלום נרשם. המסמך לא נשלח ללקוח מעצמו, והלקוח לא רואה אותו באתר עד שתשלחו: אחרי ההפקה שולחים אותו מכאן בלחיצה על ״שלח״.</p>
             {proforma.proforma_number && (
               <p className="text-sm rounded-[10px] bg-[#FEF4D6] text-[#92400E] px-3 py-2">להזמנה כבר הופק חשבון עסקה {proforma.proforma_number}. הפקה נוספת תציג כאן את החדש; הקודם נשאר בקארדקום.</p>
             )}
@@ -679,9 +689,10 @@ export function Crm() {
             <ErrorNote error={error} />
             <div className="flex gap-2">
               <Button disabled={busy} onClick={() => run(async () => {
-                await adminApi.post(`/crm/orders/${proforma.id}/proforma`);
-                setProforma(null);
+                const r = await adminApi.post(`/crm/orders/${proforma.id}/proforma`);
                 await reopen();
+                if (r.stale) throw new Error('חשבון העסקה הופק, אבל היתרה לתשלום השתנתה בזמן ההפקה (נרשם תשלום?) — הוא כבר אינו עדכני. סגרו ובדקו את ההזמנה.');
+                setProforma(null);
               })}>{busy ? 'מפיק…' : 'כן, הפק'}</Button>
               <Button variant="ghost" onClick={() => setProforma(null)}>ביטול</Button>
             </div>
