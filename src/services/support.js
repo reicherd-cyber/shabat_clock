@@ -15,6 +15,7 @@
 // answer, which is what the admin "שיחות עם הבוט" tab lists.
 import Anthropic from '@anthropic-ai/sdk';
 import { query } from '../db/pool.js';
+import crypto from 'node:crypto';
 import { errors } from '../config/errors.js';
 import { env } from '../config/env.js';
 import { costUsd, totalInputTokens, quickAnswerParams } from './aiPricing.js';
@@ -36,11 +37,11 @@ const SCHEMA = {
 // Rows land in nlu_usage (the admin costs page and the bot-chats tab) tagged
 // kind='support' + source (web/whatsapp). model is the Claude model, or
 // 'rules' / 'cache' for the two no-model shortcuts (cost 0).
-async function logUsage({ userId, phone, source, text, answer, answered, model, usage, cost }) {
+async function logUsage({ userId, phone, source, text, answer, answered, model, usage, cost, kb = null }) {
   await query(
-    "INSERT INTO nlu_usage (user_id, phone, source, kind, text, answer, answered, model, input_tokens, output_tokens, cost_usd) VALUES (?,?,?,'support',?,?,?,?,?,?,?)",
+    "INSERT INTO nlu_usage (user_id, phone, source, kind, text, answer, answered, model, input_tokens, output_tokens, cost_usd, kb_version) VALUES (?,?,?,'support',?,?,?,?,?,?,?,?)",
     [userId ?? null, phone ?? null, source ?? null, text, answer ?? null, answered == null ? null : (answered ? 1 : 0), model,
-      usage ? totalInputTokens(usage) : 0, usage?.output_tokens ?? 0, cost ?? 0],
+      usage ? totalInputTokens(usage) : 0, usage?.output_tokens ?? 0, cost ?? 0, kb],
   );
 }
 
@@ -63,7 +64,7 @@ const SYSTEM = `אתה נציג תמיכה של זימנא — "בית כשר ח
 - אפליקציית אנדרואיד: זימנא בחנות Google Play.
 
 כללים:
-- ענה בעברית, קצר ולעניין, בצעדים ממוספרים שהמשתמש יכול לבצע בעצמו במסכי המערכת.
+- ענה בעברית, קצר ולעניין, בצעדים שהמשתמש יכול לבצע בעצמו במסכי המערכת.
 - אל תמציא מסכים, כפתורים או יכולות שלא ברשימה.
 - קבע can_answer=false כשנדרש טיפול אנושי: תקלת חומרה שלא נפתרה בצעדים, שינוי בחשבון שהמשתמש לא יכול לעשות לבד, חיובים ותשלומים, החרגת קו מסונן, או שאלה שאינה קשורה למערכת.`;
 
@@ -73,10 +74,17 @@ const SYSTEM = `אתה נציג תמיכה של זימנא — "בית כשר ח
 // knowledge base, so the cache prefix is the same for every source.
 const PHONE_STYLE = `התשובה תוקרא בקול בשיחת טלפון. כתוב אותה כדיבור רציף וטבעי: עד שלושה משפטים קצרים, לכל היותר כ-250 תווים, בלי מספור, בלי רשימות, בלי סוגריים, סימנים או קיצורים. תן רק את הצעד החשוב ביותר, או שניים. אם דרוש הסבר ארוך יותר, הפנה בקצרה למוקד השירות באתר. המתקשר כבר נמצא בשיחה עם המענה הקולי — אל תאמר לו לחייג אליו, ואל תקריא מספרי טלפון.`;
 
+// The written sides (site help, WhatsApp): the answer is read on a screen.
+const WRITTEN_STYLE = 'התשובה תיקרא על מסך: כתוב אותה בצעדים ממוספרים וקצרים.';
+
 const REUSE_DAYS = 30;
-// Answers written from an older knowledge base must not be served again: bump
-// this (UTC) whenever the "מה יש במערכת" list above changes in substance.
-const KNOWLEDGE_SINCE = '2026-12-08 11:30:00';
+// Which knowledge an answer was written from: a stored answer is reused only when
+// it came from the instructions this server runs now (nlu_usage.kb_version,
+// migration 109) — editing them above retires the old answers without anyone
+// remembering to. Per side, since the style block differs.
+const kbVersion = (spoken) => crypto.createHash('sha1').update(`${SYSTEM}\n${spoken ? PHONE_STYLE : WRITTEN_STYLE}`).digest('hex').slice(0, 12);
+// The model must answer while a person waits; the SDK's own default is 10 minutes.
+const MODEL_TIMEOUT_MS = 40_000;
 
 // The same question (after whitespace/punctuation normalisation) answered by
 // the model within the window → the stored answer. Only positive answers are
@@ -92,11 +100,11 @@ async function reusableAnswer(clean, { spoken = false } = {}) {
       WHERE kind = 'support' AND answered = 1 AND answer IS NOT NULL
         AND model NOT IN ('rules', 'cache')
         AND created_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY)
-        AND created_at >= ?
+        AND kb_version = ?
         AND (source <=> 'phone') = ?
         AND text LIKE ?
       ORDER BY id DESC LIMIT 20`,
-    [REUSE_DAYS, KNOWLEDGE_SINCE, spoken ? 1 : 0, `%${key.slice(0, 40)}%`],
+    [REUSE_DAYS, kbVersion(spoken), spoken ? 1 : 0, `%${key.slice(0, 40)}%`],
   );
   const hit = rows.find((r) => normalizeQuestion(r.text) === key);
   return hit ? hit.answer : null;
@@ -159,10 +167,10 @@ export async function answerSupportQuestion({ userId, text, source = 'web', phon
     output_config: { ...(quickAnswerParams(model).output_config || {}), format: { type: 'json_schema', schema: SCHEMA } },
     system: [
       { type: 'text', text: SYSTEM, cache_control: { type: 'ephemeral' } },
-      ...(spoken ? [{ type: 'text', text: PHONE_STYLE }] : []),
+      { type: 'text', text: spoken ? PHONE_STYLE : WRITTEN_STYLE },
     ],
     messages: [{ role: 'user', content: clean }],
-  });
+  }, { timeout: MODEL_TIMEOUT_MS, maxRetries: 1 });
 
   let result = { can_answer: false, answer: null };
   if (response.stop_reason !== 'refusal') {
@@ -172,6 +180,6 @@ export async function answerSupportQuestion({ userId, text, source = 'web', phon
       result = { can_answer: Boolean(answer), answer };
     } catch { /* malformed JSON → decline */ }
   }
-  log({ answer: result.answer, answered: result.can_answer, model, usage: response.usage, cost: costUsd(model, response.usage) });
+  log({ answer: result.answer, answered: result.can_answer, model, usage: response.usage, cost: costUsd(model, response.usage), kb: kbVersion(spoken) });
   return result;
 }

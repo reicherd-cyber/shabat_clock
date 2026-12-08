@@ -101,6 +101,7 @@ async function nluInterpret(session, text, { prevText = null } = {}) {
 // plays and the line polls again.
 const SVC_INSTANT_MS = 700;
 const SVC_ACK_MS = 15_000;
+const SVC_MAX_WAITS = 1; // "still working" messages before giving up → leave a message
 const within = (promise, ms) => {
   let timer;
   return Promise.race([promise, new Promise((resolve) => { timer = setTimeout(resolve, ms, null); })])
@@ -111,6 +112,8 @@ async function svcAssist(session, spoken) {
     const a = await answerSupportQuestion({ userId: session.userId, text: spoken, source: 'phone', phone: session.phone });
     if (!a?.can_answer || !a.answer) return { answerText: null };
     const answerText = String(a.answer).slice(0, 900);
+    // The caller hung up while the model was writing — no one to render a clip for.
+    if (getSession(session.callId) !== session) return { answerText: null };
     // Premium TTS when enabled (ivr.tts_provider), else null → Yemot's own TTS reads the text.
     const clip = await ttsToYemot(answerText, { userId: session.userId, phone: session.phone, source: 'phone' });
     return { answerText, clip };
@@ -118,6 +121,7 @@ async function svcAssist(session, spoken) {
   const first = await within(pending, SVC_INSTANT_MS);
   if (first !== null) return svcAssistDeliver(session, first);
   session.data.svcPromise = pending;
+  session.data.svcWaits = 0;
   session.state = 'SVC_WAIT';
   return say(await speak('ivr.svc_checking', {}, 'בודק'));
 }
@@ -128,7 +132,17 @@ async function svcAssistWait(session) {
   const pending = session.data.svcPromise;
   if (!pending) return mainMenu(session);
   const out = await within(pending, SVC_ACK_MS);
+  // Hung up while we waited: the hangup step already closed the call — nothing to deliver to.
+  if (getSession(session.callId) !== session) return 'ok';
   if (out === null) {
+    // One "still working" is patience; after that the caller is offered a message
+    // instead of being held on the line for as long as the model takes.
+    session.data.svcWaits = (session.data.svcWaits || 0) + 1;
+    if (session.data.svcWaits > SVC_MAX_WAITS) {
+      session.data.svcPromise = null;
+      await appendPath(session.callLogId, 'svc_assist_timeout');
+      return serviceLeaveMessage(session, [{ t: 'לא הצלחתי לפתור את זה הפעם.' }]);
+    }
     await appendPath(session.callLogId, 'svc_assist_wait');
     return say(await speak('ivr.nlu_thinking', {}, 'קיבלתי, מעבד את הבקשה'));
   }
@@ -810,6 +824,10 @@ ivrRouter.get(['/ivr', '/ivr/:token'], async (req, res, next) => {
         } else if (session.state === 'AGENT_TRANSFER' || session.state === 'AGENT_RETURN') {
           // Hung up while ringing the agent, after talking to them, or at the return question.
           await finishCall(session.callLogId, 'agent');
+          endSession(callId);
+        } else if (session.state === 'SVC_HELPED') {
+          // Heard the assistant's answer and hung up without pressing a key — served.
+          await finishCall(session.callLogId, 'service');
           endSession(callId);
         } else if (session.state === 'SVC_EMERGENCY_RETURN') {
           // Hung up while ringing the on-call, or after speaking with them. We never

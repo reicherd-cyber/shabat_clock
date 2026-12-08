@@ -31,7 +31,13 @@ export async function finishCall(callId, outcome) {
   try {
     await close(outcome);
   } catch (e) {
-    console.error(`call log ${callId}: outcome '${outcome}' not saved (${e.message})`);
-    await close(null).catch((e2) => console.error(`call log ${callId}: not closed (${e2.message})`));
+    // A value the column refuses (1265 truncated / 1366 incorrect value): close without it.
+    if (e?.errno === 1265 || e?.errno === 1366) {
+      console.error(`call log ${callId}: outcome '${outcome}' is not accepted by the column — closed without it`);
+      await close(null).catch((e2) => console.error(`call log ${callId}: NOT CLOSED (${e2.message})`));
+    } else {
+      // The database itself is in trouble — say so plainly; the row stays open.
+      console.error(`call log ${callId}: NOT CLOSED, database error (${e.message})`);
+    }
   }
 }
