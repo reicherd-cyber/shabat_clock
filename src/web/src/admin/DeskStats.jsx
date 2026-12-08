@@ -24,10 +24,11 @@ export default function DeskStats() {
   }, [weeks]);
   const sort = useSort();
   const rows = sort.apply(data?.rows || [], {
+    // Each key is the figure the cell shows. "לפי מקור" and "נושאים" are breakdowns of the
+    // tickets column, not a figure of their own — they stay plain headers.
     week: (r) => r.week, tickets: (r) => r.tickets,
-    source: (r) => Object.keys(r.by_source).length, topics: (r) => r.top_topics.length,
-    replied: (r) => r.replied, first: (r) => r.first_reply_median_min, promise: (r) => r.within_promise_share,
-    bot: (r) => r.bot_answered, router: (r) => r.router_calls, commands: (r) => r.command_calls,
+    replied: (r) => (r.tickets ? r.replied / r.tickets : null), first: (r) => r.first_reply_median_min, promise: (r) => r.within_promise_share,
+    bot: (r) => r.bot_answered + r.bot_declined + r.bot_escalated, router: (r) => r.router_calls, commands: (r) => r.command_calls,
     containment: (r) => r.containment, cost: (r) => r.ai_cost_usd,
   });
   return (
@@ -47,9 +48,9 @@ export default function DeskStats() {
         <table className="w-full text-sm">
           <thead>
             <tr className="text-right text-muted">
-              <SortTh k="week" sort={sort} className="p-2!">שבוע</SortTh><SortTh k="tickets" sort={sort} className="p-2!">פניות</SortTh><SortTh k="source" sort={sort} className="p-2!">לפי מקור</SortTh><SortTh k="topics" sort={sort} className="p-2!">נושאים</SortTh>
-              <SortTh k="replied" sort={sort} className="p-2!">נענו</SortTh><SortTh k="first" sort={sort} className="p-2!">תשובה ראשונה (חציון)</SortTh><SortTh k="promise" sort={sort} className="p-2!">בתוך ההבטחה</SortTh>
-              <SortTh k="bot" sort={sort} className="p-2!">הבוט: ענה / סירב / הסלים</SortTh><SortTh k="router" sort={sort} className="p-2!">ניתובים</SortTh><SortTh k="commands" sort={sort} className="p-2!">פקודות קוליות</SortTh>
+              <SortTh k="week" sort={sort} className="p-2!">שבוע</SortTh><SortTh k="tickets" sort={sort} className="p-2!">פניות</SortTh><th className="p-2">לפי מקור</th><th className="p-2">נושאים</th>
+              <SortTh k="replied" sort={sort} className="p-2!" title="מיון לפי שיעור הפניות שנענו">נענו</SortTh><SortTh k="first" sort={sort} className="p-2! whitespace-normal!">תשובה ראשונה (חציון)</SortTh><SortTh k="promise" sort={sort} className="p-2! whitespace-normal!">בתוך ההבטחה</SortTh>
+              <SortTh k="bot" sort={sort} className="p-2! whitespace-normal!" title="מיון לפי סך שיחות הבוט">הבוט: ענה / סירב / הסלים</SortTh><SortTh k="router" sort={sort} className="p-2!">ניתובים</SortTh><SortTh k="commands" sort={sort} className="p-2! whitespace-normal!">פקודות קוליות</SortTh>
               <SortTh k="containment" sort={sort} className="p-2!">הכלה</SortTh><SortTh k="cost" sort={sort} className="p-2!">עלות AI ($)</SortTh>
             </tr>
           </thead>

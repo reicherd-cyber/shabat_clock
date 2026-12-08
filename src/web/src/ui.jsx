@@ -675,7 +675,8 @@ export function useSort(initial = null) {
     };
     return [...rows].sort(cmp);
   };
-  return { sort, toggle, apply };
+  const reset = () => setSort(null);
+  return { sort, toggle, apply, reset };
 }
 export const SortTh = ({ k, sort, children, className = '', ...props }) => {
   const active = sort.sort?.key === k;

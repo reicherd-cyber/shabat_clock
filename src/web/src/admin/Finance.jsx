@@ -166,7 +166,7 @@ export default function Finance() {
   const sort = useSort();
   const entries = sort.apply((data?.entries || []).filter((e) => (showDeleted ? true : !e.deleted_at)), {
     date: (e) => String(e.entry_date).slice(0, 10), kind: (e) => KIND_HE[e.kind], title: (e) => e.title,
-    admin: (e) => e.admin_name, category: (e) => e.category, amount: (e) => Number(e.amount), recurrence: (e) => REC_HE[e.recurrence],
+    admin: (e) => e.admin_name, category: (e) => e.category, amount: (e) => (e.kind === 'expense' ? -Number(e.amount) : Number(e.amount)), recurrence: (e) => REC_HE[e.recurrence],
   });
   const categories = data?.categories || [];
 
@@ -256,7 +256,7 @@ export default function Finance() {
           <thead>
             <tr className="text-right text-muted border-b border-line">
               <SortTh k="date" sort={sort} className="p-2!">תאריך</SortTh><SortTh k="kind" sort={sort} className="p-2!">סוג</SortTh><SortTh k="title" sort={sort} className="p-2!">שם</SortTh>
-              <SortTh k="admin" sort={sort} className="p-2!">משתמש</SortTh><SortTh k="category" sort={sort} className="p-2!">קטגוריה</SortTh><SortTh k="amount" sort={sort} className="p-2!">סכום</SortTh><SortTh k="recurrence" sort={sort} className="p-2!">תדירות</SortTh><th className="p-2"></th>
+              <SortTh k="admin" sort={sort} className="p-2!">משתמש</SortTh><SortTh k="category" sort={sort} className="p-2!">קטגוריה</SortTh><SortTh k="amount" sort={sort} className="p-2!" title="מיון מההכנסה הגדולה ביותר עד ההוצאה הגדולה ביותר">סכום</SortTh><SortTh k="recurrence" sort={sort} className="p-2!">תדירות</SortTh><th className="p-2"></th>
             </tr>
           </thead>
           <tbody>

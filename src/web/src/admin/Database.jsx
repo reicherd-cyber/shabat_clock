@@ -111,7 +111,8 @@ export default function Database() {
     });
   }, [d, q, engine, nonEmpty, sort]);
   const filtering = q || engine || nonEmpty;
-  // A click on a column header sorts the table by that column (on top of the list above).
+  // A click on a column header sorts the table by that column, overriding the sort list;
+  // choosing from the list again clears the column sort — one order at a time.
   const col = useSort();
   const tableRows = col.apply(shown, {
     name: (t) => TABLES_HE[t.name]?.he || t.name, rows: (t) => t.rows, data: (t) => t.data_bytes, index: (t) => t.index_bytes,
@@ -172,7 +173,7 @@ export default function Database() {
             {engines.map((en) => <option key={en} value={en}>{en}</option>)}
           </FilterSelect>
         )}
-        <FilterSelect className="text-sm !py-2" value={sort} onChange={(e) => setSort(e.target.value)}>
+        <FilterSelect className="text-sm !py-2" value={sort} onChange={(e) => { setSort(e.target.value); col.reset(); }}>
           {Object.entries(SORTS).map(([k, s]) => <option key={k} value={k}>{s.label}</option>)}
         </FilterSelect>
         <label className="text-sm flex items-center gap-1.5 cursor-pointer">
@@ -203,7 +204,7 @@ export default function Database() {
               <SortTh k="index" sort={col} className="p-2!">אינדקסים</SortTh>
               <SortTh k="total" sort={col} className="p-2!">סה״כ</SortTh>
               <SortTh k="per_row" sort={col} className="p-2!">לשורה</SortTh>
-              <SortTh k="columns" sort={col} className="p-2!">עמודות / אינדקסים</SortTh>
+              <SortTh k="columns" sort={col} className="p-2! whitespace-normal!" title="מיון לפי מספר העמודות">עמודות / אינדקסים</SortTh>
               <SortTh k="auto" sort={col} className="p-2!">מזהה הבא</SortTh>
               <SortTh k="updated" sort={col} className="p-2!">עודכן</SortTh>
             </tr>

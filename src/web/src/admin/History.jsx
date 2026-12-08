@@ -16,7 +16,13 @@ export default function AdminHistory() {
   const [devices, setDevices] = useState([]);
   const [relays, setRelays] = useState([]);
   const [items, setItems] = useState(null);
-  const sort = useSort(); // column-header sort of the rows on screen
+  // Column-header sort — of the rows loaded so far (the list is paged from the server).
+  const sort = useSort();
+  const sorted = useMemo(() => sort.apply(items || [], {
+    when: (it) => (it.ts ? new Date(it.ts).getTime() : null), user: (it) => it.data.owner_name, type: (it) => it.type,
+    detail: (it) => (it.type === 'cmd' ? `${it.data.relay_name || ''} ${it.data.device_name || ''}` : it.data.phone),
+    result: (it) => (it.type === 'cmd' ? (STATUS_HE[it.data.status] || it.data.status) : (OUTCOME_HE[it.data.outcome] || it.data.outcome)),
+  }), [items, sort.sort]); // eslint-disable-line react-hooks/exhaustive-deps
   const [cursor, setCursor] = useState(null);
   const { busy, error, run, setError } = useAsync();
   const set = (k) => (v) => setF((p) => ({ ...p, [k]: v }));
@@ -141,11 +147,7 @@ export default function AdminHistory() {
             </tr>
           </thead>
           <tbody>
-            {sort.apply(items || [], {
-              when: (it) => (it.ts ? new Date(it.ts).getTime() : null), user: (it) => it.data.owner_name, type: (it) => it.type,
-              detail: (it) => (it.type === 'cmd' ? `${it.data.relay_name || ''} ${it.data.device_name || ''}` : it.data.phone),
-              result: (it) => (it.type === 'cmd' ? (STATUS_HE[it.data.status] || it.data.status) : (OUTCOME_HE[it.data.outcome] || it.data.outcome)),
-            }).map((it) => {
+            {sorted.map((it) => {
               const d = it.data;
               return it.type === 'cmd' ? (
                 <tr key={`cmd:${it.id}`} className="border-b border-line last:border-0">
@@ -182,7 +184,9 @@ export default function AdminHistory() {
         </table>
       </Card>
 
-      {cursor && <Button variant="ghost" className="w-full" disabled={busy} onClick={() => load(false)}>טען עוד</Button>}
+      {sort.sort && items?.length > 0 && <p className="text-muted text-xs">המיון חל על {items.length} הרשומות שנטענו עד כה{cursor ? ' — יש רשומות ישנות יותר שעוד לא נטענו' : ''}.</p>}
+      {/* older rows are appended in time order — a column sort would scatter them through the table */}
+      {cursor && <Button variant="ghost" className="w-full" disabled={busy} onClick={() => { sort.reset(); load(false); }}>טען עוד</Button>}
     </div>
   );
 }

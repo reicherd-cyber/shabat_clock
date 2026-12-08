@@ -53,13 +53,14 @@ export function Orders() {
   });
 
   const filtering = Object.keys(EMPTY).some((k) => f[k] !== EMPTY[k]);
-  const sort = useSort(); // column-header sort of the rows on screen
-  const rows = sort.apply(data?.rows || [], {
+  // Column-header sort — of the rows on screen (the server returns the newest 500).
+  const sort = useSort();
+  const rows = useMemo(() => sort.apply(data?.rows || [], {
     id: (o) => o.id, date: (o) => (o.created_at ? new Date(o.created_at).getTime() : null), customer: (o) => o.lead_name, what: (o) => o.description,
     amount: (o) => Number(o.amount), paid: (o) => Number(o.paid), due: (o) => Number(o.due),
     pay: (o) => PAY_STATE[o.pay_state], status: (o) => ORDER_STATUS[o.status] || o.status,
     docs: (o) => (o.invoices?.[0]?.number ?? o.proforma?.number ?? null),
-  });
+  }), [data, sort.sort]); // eslint-disable-line react-hooks/exhaustive-deps
   const t = data?.totals;
 
   return (
@@ -99,7 +100,7 @@ export function Orders() {
       {/* An order always belongs to a customer: the button goes to the sales page's
           "order for an existing customer" picker, which opens the order form on their card. */}
       <div className="flex items-center justify-between gap-2 flex-wrap">
-        {data ? <p className="text-muted text-sm">{data.rows.length} הזמנות{data.rows.length >= 500 ? '+' : ''}{filtering ? ' (מסונן)' : ''}</p> : <span />}
+        {data ? <p className="text-muted text-sm">{data.rows.length} הזמנות{data.rows.length >= 500 ? '+' : ''}{filtering ? ' (מסונן)' : ''}{sort.sort && data.rows.length >= 500 ? ' · המיון חל על 500 ההזמנות האחרונות בלבד' : ''}</p> : <span />}
         <Button onClick={() => nav('/admin/crm?order=new')}>
           <span className="inline-flex items-center gap-1"><Plus size={16} />הזמנה חדשה</span>
         </Button>

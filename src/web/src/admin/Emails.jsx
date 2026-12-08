@@ -153,7 +153,13 @@ export function Emails() {
   const [open, setOpen] = useState(null); // expanded row id
   const [bodies, setBodies] = useState({}); // id → full body, fetched on expand
   const [refreshing, setRefreshing] = useState(null);
-  const sort = useSort(); // column-header sort of the rows on screen
+  // Column-header sort — of the rows on screen (the server returns the newest 1000).
+  const sort = useSort();
+  const sortedRows = useMemo(() => sort.apply(data?.rows || [], {
+    time: (r) => (r.created_at ? new Date(r.created_at).getTime() : null), kind: (r) => KIND_HE[r.kind] || r.kind,
+    to: (r) => r.to_email, subject: (r) => r.subject, status: (r) => STATUS_HE[r.status] || r.status,
+    provider: (r) => PROVIDER_HE[r.provider] || r.provider,
+  }), [data, sort.sort]); // eslint-disable-line react-hooks/exhaustive-deps
   const { busy, error, run, setError } = useAsync();
   const set = (k) => (v) => setF((p) => ({ ...p, [k]: v }));
   const setEv = (k) => (e) => set(k)(e.target.value);
@@ -327,7 +333,7 @@ ${atts}
 
       <div className="flex items-center justify-between gap-2 flex-wrap">
         {data
-          ? <p className="text-muted text-sm">{data.rows.length} הודעות{data.rows.length >= 1000 ? '+' : ''}{filtering ? ' (מסונן)' : ''}</p>
+          ? <p className="text-muted text-sm">{data.rows.length} הודעות{data.rows.length >= 1000 ? '+' : ''}{filtering ? ' (מסונן)' : ''}{sort.sort && data.rows.length >= 1000 ? ' · המיון חל על 1,000 ההודעות האחרונות בלבד' : ''}</p>
           : <span />}
         <Button onClick={openCompose}><span className="inline-flex items-center gap-1.5"><Mail size={15} />שלח אימייל</span></Button>
       </div>
@@ -346,11 +352,7 @@ ${atts}
             </tr>
           </thead>
           <tbody>
-            {sort.apply(data?.rows || [], {
-              time: (r) => (r.created_at ? new Date(r.created_at).getTime() : null), kind: (r) => KIND_HE[r.kind] || r.kind,
-              to: (r) => r.to_email, subject: (r) => r.subject, status: (r) => STATUS_HE[r.status] || r.status,
-              provider: (r) => PROVIDER_HE[r.provider] || r.provider,
-            }).map((r) => {
+            {sortedRows.map((r) => {
               const isOpen = open === r.id;
               const bad = r.status === 'failed' || BAD_EVENTS.has(r.last_event);
               const body = bodies[r.id];
