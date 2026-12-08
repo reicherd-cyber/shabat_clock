@@ -218,7 +218,9 @@ async function speak(key, vars = {}, fallback = null) {
   // the text the admin saved on the recordings page (ivr.audio_text.<key>) is what
   // the line's own voice reads while there is no recording: correcting a word
   // there is heard on the next call, without making a recording.
-  const saved = String(await getSetting(`ivr.audio_text.${base}`) || '').trim();
+  // The dev line reads the demo text first, so new wording is heard there before a publish.
+  const saved = String((env.nodeEnv !== 'production' && await getSetting(`ivr.audio_text_dev.${base}`))
+    || await getSetting(`ivr.audio_text.${base}`) || '').trim();
   if (saved) return [{ t: speakable(saved, vars) }];
   return [{ t: fallback || text }];
 }

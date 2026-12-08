@@ -51,19 +51,23 @@ export async function listRecordings() {
   const rows = [];
   for (const [key, file] of Object.entries(files)) {
     const devAudio = await getSetting(`ivr.audio_dev.${key}`);
+    const prodText = (await getSetting(`ivr.audio_text.${key}`)) || texts[key] || '';
+    const devText = (await getSetting(`ivr.audio_text_dev.${key}`)) || '';
     rows.push({
       key,
       file,
-      // Prod values — what production callers hear (shared, unchanged by a dev save).
-      text: (await getSetting(`ivr.audio_text.${key}`)) || texts[key] || '',
+      // Prod values — what production callers hear (unchanged by a dev save).
+      text: prodText,
       voice: (await getSetting(`ivr.audio_voice.${key}`)) || voice,
       active: !!(await getSetting(`ivr.audio.${key}`)),
       // The dev-only override the staging line hears; null when it matches prod.
+      // A text saved on dev with no new recording is an override too (file: null) —
+      // it waits for a publish like a recording does.
       dev: devAudio ? {
         file: devAudio,
-        text: (await getSetting(`ivr.audio_text_dev.${key}`)) || '',
+        text: devText,
         voice: (await getSetting(`ivr.audio_voice_dev.${key}`)) || voice,
-      } : null,
+      } : (devText && devText !== prodText ? { file: null, text: devText, voice: null } : null),
       has_backup: existsSync(backupWav(key)),
       // A prompt no call flow plays any more (declared in the manifest). The audio
       // still lives on Yemot; the badge just tells the admin it is safe to hide.
@@ -362,41 +366,56 @@ export async function publishDevToProd(key, { adminId = null } = {}) {
   const { files } = manifest();
   const file = assertKey(key, files);
   const devAudio = await getSetting(`ivr.audio_dev.${key}`);
-  if (!devAudio) throw errors.validation('אין גרסת דמו לפרסום');
+  const devText = (await getSetting(`ivr.audio_text_dev.${key}`)) || '';
+  if (!devAudio && !devText) throw errors.validation('אין גרסת דמו לפרסום');
+  // A demo version is a recording with its text, or a text alone (devFile null):
+  // either way the text reaches production with the publish.
   const take = {
-    devFile: devAudio,
-    text: (await getSetting(`ivr.audio_text_dev.${key}`)) || '',
-    voice: (await getSetting(`ivr.audio_voice_dev.${key}`)) || manifest().voice,
+    devFile: devAudio || null,
+    text: devText,
+    voice: devAudio ? ((await getSetting(`ivr.audio_voice_dev.${key}`)) || manifest().voice) : null,
   };
   if (!DEV_SCOPE) return putTakeLive(key, take);
 
   const remote = await publishOnProduction(key, take, adminId);
   await putSettings(liveSettings(key, file, take));
-  return { key, file, text: take.text, voice: take.voice, active: true, scope: 'prod', has_backup: !!remote.has_backup, dev: null };
+  return { ...remote, key, file, scope: 'prod', dev: null };
 }
 
 // The settings a published take leaves behind: the live rows, and no dev override
-// (dev now equals prod).
-const liveSettings = (key, file, { text, voice }) => [
-  { setting_key: `ivr.audio.${key}`, setting_value: file },
+// (dev now equals prod). A text-only take leaves the recording rows alone.
+const liveSettings = (key, file, { devFile, text, voice }) => [
+  ...(devFile ? [
+    { setting_key: `ivr.audio.${key}`, setting_value: file },
+    { setting_key: `ivr.audio_voice.${key}`, setting_value: voice },
+  ] : []),
   ...(text ? [{ setting_key: `ivr.audio_text.${key}`, setting_value: text }] : []),
-  { setting_key: `ivr.audio_voice.${key}`, setting_value: voice },
   { setting_key: `ivr.audio_dev.${key}`, setting_value: '' },
   { setting_key: `ivr.audio_text_dev.${key}`, setting_value: '' },
   { setting_key: `ivr.audio_voice_dev.${key}`, setting_value: '' },
 ];
 
-// Copy a demo take onto the live file and record it in THIS server's database —
-// only ever run where that database is production's. The replaced version is
-// snapshotted first for the one-step undo.
+// Put a demo take live and record it in THIS server's database — only ever run
+// where that database is production's. A recording is copied onto the live file
+// (the replaced version snapshotted first for the one-step undo); a text-only
+// take just replaces the prompt's text.
 async function putTakeLive(key, take) {
-  const { files } = manifest();
+  const { files, texts, voice: defaultVoice } = manifest();
   const file = assertKey(key, files);
-  const wavBuf = await downloadYemotWav(take.devFile);
-  const hasBackup = await snapshotCurrent(key);
-  await uploadWavToYemot(file, wavBuf);
+  let hasBackup = existsSync(backupWav(key));
+  if (take.devFile) {
+    const wavBuf = await downloadYemotWav(take.devFile);
+    hasBackup = await snapshotCurrent(key);
+    await uploadWavToYemot(file, wavBuf);
+  }
   await putSettings(liveSettings(key, file, take));
-  return { key, file, text: take.text, voice: take.voice, active: true, scope: 'prod', has_backup: hasBackup, dev: null };
+  return {
+    key, file,
+    text: (await getSetting(`ivr.audio_text.${key}`)) || texts[key] || '',
+    voice: (await getSetting(`ivr.audio_voice.${key}`)) || defaultVoice,
+    active: !!(await getSetting(`ivr.audio.${key}`)),
+    scope: 'prod', has_backup: hasBackup, dev: null,
+  };
 }
 
 // Dev side: ask production to publish. Nothing is changed here unless it succeeds.
@@ -429,9 +448,14 @@ export async function receivePublishedRecording({ key, dev_file: devFile, text, 
   if (DEV_SCOPE) throw errors.validation('זה אינו שרת הפרודקשן');
   const { files, voice: defaultVoice } = manifest();
   const file = assertKey(key, files);
-  if (!file || String(devFile || '') !== devFileRef(file)) throw errors.validation('קובץ הדמו אינו תואם להקלטה');
+  if (!file) throw errors.validation('הקלטה לא מוכרת');
   const t = String(text || '').trim();
   if (t.length > 500) throw errors.validation('הטקסט ארוך מדי (עד 500 תווים)');
+  if (!devFile) { // text only
+    if (!t) throw errors.validation('אין מה לפרסם');
+    return putTakeLive(key, { devFile: null, text: t, voice: null });
+  }
+  if (String(devFile) !== devFileRef(file)) throw errors.validation('קובץ הדמו אינו תואם להקלטה');
   const v = String(voice || '').trim();
   if (v.length > 64) throw errors.validation('קול לא תקין');
   return putTakeLive(key, { devFile, text: t, voice: v || defaultVoice });
@@ -446,8 +470,18 @@ export async function saveRecordingText(key, text) {
   assertKey(key);
   const t = String(text || '').trim();
   if (!t || t.length > 500) throw errors.validation('נדרש טקסט (עד 500 תווים)');
+  // On dev the text is part of the demo version: kept across the nightly refresh
+  // and sent to production by a publish, together with the recording if there is one.
+  if (DEV_SCOPE) {
+    await putSettings([{ setting_key: `ivr.audio_text_dev.${key}`, setting_value: t }]);
+    const devAudio = await getSetting(`ivr.audio_dev.${key}`);
+    return {
+      key, text: t, scope: 'dev',
+      dev: { file: devAudio || null, text: t, voice: devAudio ? ((await getSetting(`ivr.audio_voice_dev.${key}`)) || manifest().voice) : null },
+    };
+  }
   await putSettings([{ setting_key: `ivr.audio_text.${key}`, setting_value: t }]);
-  return { key, text: t };
+  return { key, text: t, scope: 'prod' };
 }
 
 // Publish every dev override to production in one go. Per-key isolation so one
@@ -456,7 +490,7 @@ export async function publishAllDevToProd({ adminId = null } = {}) {
   const { files } = manifest();
   const results = [];
   for (const key of Object.keys(files)) {
-    if (!(await getSetting(`ivr.audio_dev.${key}`))) continue;
+    if (!(await getSetting(`ivr.audio_dev.${key}`)) && !(await getSetting(`ivr.audio_text_dev.${key}`))) continue;
     try {
       results.push({ ...(await publishDevToProd(key, { adminId })), ok: true });
     } catch (e) {
@@ -470,7 +504,7 @@ export async function publishAllDevToProd({ adminId = null } = {}) {
 // Throw the dev-only override away — the dev line falls back to the prod recording.
 export async function discardDevOverride(key) {
   assertKey(key);
-  if (!(await getSetting(`ivr.audio_dev.${key}`))) throw errors.validation('אין גרסת דמו');
+  if (!(await getSetting(`ivr.audio_dev.${key}`)) && !(await getSetting(`ivr.audio_text_dev.${key}`))) throw errors.validation('אין גרסת דמו');
   await putSettings([
     { setting_key: `ivr.audio_dev.${key}`, setting_value: '' },
     { setting_key: `ivr.audio_text_dev.${key}`, setting_value: '' },

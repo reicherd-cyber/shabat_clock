@@ -300,7 +300,8 @@ export function Recordings() {
   // what a caller hears is unchanged until a recording is (re)generated.
   const saveText = () => run(async () => {
     const out = await adminApi.post(`/recordings/${edit.key}/text`, { text: edit.text });
-    setData((d) => ({ ...d, rows: d.rows.map((r) => (r.key === out.key ? { ...r, text: out.text } : r)) }));
+    setData((d) => ({ ...d, rows: d.rows.map((r) => (r.key !== out.key ? r
+      : out.scope === 'dev' ? { ...r, dev: out.dev } : { ...r, text: out.text })) }));
     setEdit(null);
     setGen(null);
   });
@@ -399,7 +400,7 @@ export function Recordings() {
   const publish = () => run(async () => {
     const out = await adminApi.post(`/recordings/${publishKey.key}/publish`);
     setData((d) => ({ ...d, rows: d.rows.map((r) => (r.key === out.key
-      ? { ...r, text: out.text, voice: out.voice, active: out.active, has_backup: out.has_backup, dev: null } : r)) }));
+      ? { ...r, text: out.text ?? r.text, voice: out.voice ?? r.voice, active: out.active ?? r.active, has_backup: out.has_backup ?? r.has_backup, dev: null } : r)) }));
     setPublishKey(null);
   });
 
@@ -488,7 +489,7 @@ export function Recordings() {
   const openEdit = (r) => {
     if (!r) return;
     setGen(r.pending ? { kind: r.pending.kind === 'self' ? 'self' : 'draft' } : null);
-    setEdit({ key: r.key, text: r.text, voice: r.voice });
+    setEdit({ key: r.key, text: r.dev?.text || r.text, voice: r.voice });
   };
 
   // One recording inside a call-map node: play it, see at a glance whether it is a
@@ -597,14 +598,14 @@ export function Recordings() {
             onClick={() => {
               // A waiting draft opens ready for review — listen / upload / discard.
               setGen(r.pending ? { kind: r.pending.kind === 'self' ? 'self' : 'draft' } : null);
-              setEdit({ key: r.key, text: r.text, voice: r.voice });
+              setEdit({ key: r.key, text: r.dev?.text || r.text, voice: r.voice });
             }}>
             <Pencil size={16} />
           </button>
         </span>
       </div>
-      <p className="text-[13.5px] leading-relaxed text-ink/85 border-s-2 border-line ps-2.5 line-clamp-3" title={r.text}>
-        {r.text}
+      <p className="text-[13.5px] leading-relaxed text-ink/85 border-s-2 border-line ps-2.5 line-clamp-3" title={r.dev?.text || r.text}>
+        {r.dev?.text || r.text}
       </p>
       <div className="flex items-center justify-between mt-auto">
         <span className="text-[12.5px] text-muted inline-flex items-center gap-1.5">
@@ -621,8 +622,8 @@ export function Recordings() {
           )}
           {r.dev && (
             <span className="text-[12px] font-medium px-2 py-0.5 rounded-full inline-flex items-center gap-1"
-              style={{ background: '#E0E7FF', color: '#4338CA' }} title="קיימת גרסת דמו שטרם פורסמה לפרודקשן">
-              <FlaskConical size={11} />גרסת דמו
+              style={{ background: '#E0E7FF', color: '#4338CA' }} title={r.dev.file ? 'קיימת גרסת דמו שטרם פורסמה לפרודקשן' : 'טקסט שנשמר בדמו וטרם פורסם לפרודקשן'}>
+              <FlaskConical size={11} />{r.dev.file ? 'גרסת דמו' : 'טקסט דמו'}
             </span>
           )}
           {r.retired && (
@@ -833,7 +834,7 @@ export function Recordings() {
           const fresh = gen && (gen.kind !== 'tts' || (gen.text === edit.text.trim() && gen.voice === edit.voice));
           const recording = recSecs >= 0;
           const row = rowByKey.get(edit.key);
-          const hasCurrent = row && (row.active || row.dev); // a recording exists to listen to
+          const hasCurrent = row && (row.active || row.dev?.file); // a recording exists to listen to
           return (
             <div className="space-y-3">
               {hasCurrent && (
@@ -843,7 +844,7 @@ export function Recordings() {
                   onClick={() => togglePlay(edit.key)}>
                   {playing === edit.key
                     ? <><Square size={14} className="text-accent fill-current" />עצור</>
-                    : <><Play size={15} />{`השמע את ההקלטה הנוכחית${devScope && row.dev ? ' (גרסת דמו)' : ''}`}</>}
+                    : <><Play size={15} />{`השמע את ההקלטה הנוכחית${devScope && row.dev?.file ? ' (גרסת דמו)' : ''}`}</>}
                 </button>
               )}
               <label className="block">
@@ -896,7 +897,7 @@ export function Recordings() {
                       disabled={busy || !edit.text.trim()} onClick={saveText}>
                       <Pencil size={14} />שמור טקסט בלבד (ללא הקלטה)
                     </button>
-                    <p className="text-muted text-[11.5px] text-center">שומר את הטקסט לתצוגה ולהקלטה הבאה. קטע שיש לו הקלטה לא משתנה עד ליצירת הקלטה חדשה; קטע חדש שעדיין בהקראת טקסט ייקרא מעכשיו בקול הרגיל של הקו לפי הטקסט הזה.</p>
+                    <p className="text-muted text-[11.5px] text-center">{devScope ? 'נשמר כגרסת דמו — יגיע לפרודקשן רק בלחיצה על ״פרסם לפרודקשן״. ' : ''}שומר את הטקסט לתצוגה ולהקלטה הבאה. קטע שיש לו הקלטה לא משתנה עד ליצירת הקלטה חדשה; קטע חדש שעדיין בהקראת טקסט ייקרא מעכשיו בקול הרגיל של הקו לפי הטקסט הזה.</p>
                   </div>
                 </div>
               ) : (
@@ -970,8 +971,20 @@ export function Recordings() {
       {/* confirm publish dev → production */}
       <Modal open={!!publishKey} onClose={() => setPublishKey(null)} title={`פרסום לפרודקשן — ${KEY_HE[publishKey?.key] || publishKey?.key || ''}`}>
         <div className="space-y-3">
-          <p>גרסת הדמו תועלה לקו החי (פרודקשן) ותחליף את המענה הנוכחי תוך כחצי דקה.</p>
-          <p className="text-muted text-sm">הגרסה החיה הנוכחית נשמרת בצד — אפשר לשחזר אותה בלחיצה אחת (<History size={13} className="inline" />) גם אחרי הפרסום.</p>
+          {publishKey?.dev?.file ? (
+            <>
+              <p>גרסת הדמו — ההקלטה והטקסט שלה — תועלה לקו החי (פרודקשן) ותחליף את המענה הנוכחי תוך כחצי דקה.</p>
+              <p className="text-muted text-sm">הגרסה החיה הנוכחית נשמרת בצד — אפשר לשחזר אותה בלחיצה אחת (<History size={13} className="inline" />) גם אחרי הפרסום.</p>
+            </>
+          ) : (
+            <>
+              <p>הטקסט שנשמר בדמו יחליף את הטקסט של הקטע בפרודקשן. ההקלטה החיה לא משתנה.</p>
+              <p className="text-muted text-sm">קטע שאין לו הקלטה ייקרא מעכשיו בקו החי לפי הטקסט הזה.</p>
+            </>
+          )}
+          {publishKey?.dev?.text && (
+            <p className="text-[13.5px] leading-relaxed border-s-2 border-line ps-2.5">{publishKey.dev.text}</p>
+          )}
           <ErrorNote error={error} />
           <div className="grid grid-cols-2 gap-2">
             <Button disabled={busy} onClick={publish}>
@@ -988,12 +1001,12 @@ export function Recordings() {
       {/* confirm publish ALL dev overrides to production */}
       <Modal open={confirmPublishAll} onClose={() => setConfirmPublishAll(false)} title="לפרסם את כל גרסאות הדמו לפרודקשן?">
         <div className="space-y-3">
-          <p>{data.rows.filter((r) => r.dev).length} הקלטות עם גרסת דמו יעלו לקו החי (פרודקשן) ויחליפו את המענה הנוכחי תוך כחצי דקה:</p>
+          <p>{data.rows.filter((r) => r.dev).length} קטעים עם גרסת דמו — הקלטה, טקסט או שניהם — יעלו לקו החי (פרודקשן) ויחליפו את הנוכחי תוך כחצי דקה:</p>
           <ul className="text-sm space-y-1 max-h-48 overflow-y-auto border border-line rounded-xl p-3">
             {data.rows.filter((r) => r.dev).map((r) => (
               <li key={r.key} className="flex items-center justify-between gap-2">
                 <span>{KEY_HE[r.key] || r.key}</span>
-                <span className="text-muted text-xs">{VOICE_HE[r.dev.voice] || r.dev.voice}</span>
+                <span className="text-muted text-xs">{r.dev.file ? (VOICE_HE[r.dev.voice] || r.dev.voice) : 'טקסט בלבד'}</span>
               </li>
             ))}
           </ul>
@@ -1014,7 +1027,7 @@ export function Recordings() {
       {/* confirm discard dev override */}
       <Modal open={!!discardDevKey} onClose={() => setDiscardDevKey(null)} title={`ביטול גרסת דמו — ${KEY_HE[discardDevKey?.key] || discardDevKey?.key || ''}`}>
         <div className="space-y-3">
-          <p>גרסת הדמו תימחק וקו הדמו יחזור להשמיע את הגרסה החיה (פרודקשן). הפרודקשן לא מושפע.</p>
+          <p>גרסת הדמו (הקלטה וטקסט) תימחק וקו הדמו יחזור לגרסה החיה (פרודקשן). הפרודקשן לא מושפע.</p>
           <ErrorNote error={error} />
           <div className="grid grid-cols-2 gap-2">
             <Button disabled={busy} onClick={discardDev}>
