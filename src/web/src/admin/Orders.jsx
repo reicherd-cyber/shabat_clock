@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ShoppingCart, FileText } from 'lucide-react';
+import { ShoppingCart, FileText, Plus } from 'lucide-react';
 import { adminApi } from '../api.js';
 import { Card, Button, Input, ErrorNote, useAsync, SectionHead, FilterSelect, RangeFilter, rangeStamps, RANGE_LOG, Stat } from '../ui.jsx';
 
@@ -41,7 +41,7 @@ export function Orders() {
   return (
     <div className="space-y-4">
       <SectionHead title="הזמנות" />
-      <p className="text-sm text-muted -mt-2">כל ההזמנות במקום אחד. לחיצה על שורה פותחת את כרטיס המכירות של הלקוח, שם רושמים תשלום, שולחים קישור לתשלום ומפיקים חשבונית.</p>
+      <p className="text-sm text-muted -mt-2">כל ההזמנות במקום אחד. לחיצה על שורה פותחת את כרטיס המכירות של הלקוח, שם רושמים תשלום, שולחים קישור לתשלום ומפיקים חשבונית או חשבון עסקה.</p>
 
       <Card className="flex gap-2 items-center flex-wrap">
         <FilterSelect className="py-2 text-sm w-36" value={f.status} onChange={(e) => set('status')(e.target.value)}>
@@ -72,7 +72,14 @@ export function Orders() {
         </div>
       )}
 
-      {data && <p className="text-muted text-sm">{data.rows.length} הזמנות{data.rows.length >= 500 ? '+' : ''}{filtering ? ' (מסונן)' : ''}</p>}
+      {/* An order always belongs to a customer: the button goes to the sales page's
+          "order for an existing customer" picker, which opens the order form on their card. */}
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        {data ? <p className="text-muted text-sm">{data.rows.length} הזמנות{data.rows.length >= 500 ? '+' : ''}{filtering ? ' (מסונן)' : ''}</p> : <span />}
+        <Button onClick={() => nav('/admin/crm?order=new')}>
+          <span className="inline-flex items-center gap-1"><Plus size={16} />הזמנה חדשה</span>
+        </Button>
+      </div>
 
       <Card flush className="table-scroll">
         <table className="w-full text-sm">

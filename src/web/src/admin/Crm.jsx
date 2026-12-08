@@ -128,6 +128,8 @@ export function Crm() {
   useEffect(() => {
     const id = Number(sp.get('open'));
     if (Number.isInteger(id) && id > 0) { openLead(id); setSp({}, { replace: true }); }
+    // ?order=new (the orders list's "הזמנה חדשה") → pick the customer, then the order form.
+    else if (sp.get('order') === 'new') { setPickUser({ userId: '' }); setSp({}, { replace: true }); }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const reopen = async () => { setOpen(await adminApi.get(`/crm/leads/${open.id}`)); await refresh(); };
 
@@ -596,7 +598,7 @@ export function Crm() {
       <Modal open={!!pickUser} onClose={() => setPickUser(null)} title="הזמנה ללקוח קיים">
         {pickUser && (
           <div className="space-y-3">
-            <p className="text-sm text-muted">בחרו לקוח מרשימת המשתמשים במערכת. אם עוד אין לו כרטיס מכירות — ייפתח אחד אוטומטית.</p>
+            <p className="text-sm text-muted">בחרו לקוח מרשימת המשתמשים במערכת. אם עוד אין לו כרטיס מכירות — ייפתח אחד אוטומטית. למי שעדיין אינו לקוח במערכת: פתחו לו ליד בעמוד הזה, ובכרטיס שלו לחצו ״הזמנה״.</p>
             <SearchSelect className="w-full" value={pickUser.userId} onChange={(v) => setPickUser({ userId: v })}
               allLabel="בחרו לקוח…" placeholder="חיפוש לפי שם או טלפון…"
               options={contacts.map((c) => ({ value: String(c.id), label: c.full_name, hint: c.phones.split(',')[0] || '', search: c.phones }))} />
