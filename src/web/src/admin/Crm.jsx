@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { adminApi } from '../api.js';
 import { Card, Button, Input, Select, Modal, ErrorNote, useAsync, SectionHead, FilterSelect, SearchSelect } from '../ui.jsx';
-import { Plus, Minus, Phone, Trash2, UserRound, Link2, FileText, Copy, Check, Send, Mail, MessageCircle } from 'lucide-react';
+import { Plus, Phone, Trash2, UserRound } from 'lucide-react';
 import { IL_CITIES } from '../cities.js';
 import { useLeadOrders } from './LeadOrders.jsx';
 
@@ -15,13 +15,8 @@ const STATUS = {
   not_interested: { label: 'לא מעוניין', cls: 'bg-surface2 text-muted' },
   customer: { label: 'לקוח', cls: 'bg-[#E7F6EC] text-[#006e00]' },
 };
-const METHODS = {
-  cash: 'מזומן', transfer: 'העברה בנקאית', bit: 'ביט', credit: 'אשראי', check: "צ'ק", other: 'אחר',
-};
-const ORDER_STATUS = { open: 'פתוחה', delivered: 'סופקה', cancelled: 'בוטלה' };
 const ils = (n) => `₪${Number(n || 0).toLocaleString('he-IL')}`;
 const fmtD = (d) => (d ? new Date(d).toLocaleDateString('he-IL', { day: 'numeric', month: 'numeric', year: '2-digit' }) : '');
-const todayYmd = () => new Date().toISOString().slice(0, 10);
 const plusDaysYmd = (n) => new Date(Date.now() + n * 86400e3).toISOString().slice(0, 10);
 
 const EMPTY_LEAD = { name: '', phones: [''], city: '', email: '', tax_id: '', source: '', devices: [], status: 'new', notes: '', follow_up: '', user_id: null, user_name: '' };
@@ -96,9 +91,8 @@ export function Crm() {
   const openLead = (id) => run(async () => setOpen(await adminApi.get(`/crm/leads/${id}`)));
   // Deep links into this page:
   //   ?open=<lead id>              (orders list row)        → that sales card
-  //   ?open=<lead id>&order=new    (customer card)          → that sales card + the order form
-  //   ?user=<user id>&order=new    (customer card, no sales card yet) → find/open the
-  //                                 user's sales card, then the order form
+  //   ?open=<lead id>&order=new                             → that sales card + the order form
+  //   ?user=<user id>&order=new    → find/open the user's own sales card, then the order form
   //   ?order=new                   (orders list "הזמנה חדשה") → pick the customer first
   const [sp, setSp] = useSearchParams();
   const deepLinkDone = useRef(false);

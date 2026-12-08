@@ -16,9 +16,12 @@ import { Plus, Minus, Trash2, Link2, FileText, Copy, Check, Send, Mail, MessageC
 //   const orders = useLeadOrders({ lead, userId, onChanged, onLeadCreated });
 //   …{orders.section}…   {orders.modals}   orders.openNew()
 //
-// lead          the sales card with its orders + payments (GET /crm/leads/:id), or null
+// lead          the sales card with its orders + payments (GET /crm/leads/:id), or null.
+//               Its `orders` may also hold orders of the person's OTHER sales cards
+//               (the customer card merges them) — every action works by order id.
 // userId        a registered customer: a new order always goes on the sales card LINKED
 //               to the account (found or opened), so it shows in their own orders page
+// only          show just this order (the orders page opens one order at a time)
 // onChanged     reload `lead` after any change
 // onLeadCreated a sales card was opened for the user (id) — reload, the lead changed
 
@@ -31,10 +34,11 @@ const ils = (n) => `₪${Number(n || 0).toLocaleString('he-IL')}`;
 const fmtD = (d) => (d ? new Date(d).toLocaleDateString('he-IL', { day: 'numeric', month: 'numeric', year: '2-digit' }) : '');
 const todayYmd = () => new Date().toISOString().slice(0, 10);
 
-export function useLeadOrders({ lead, userId = null, onChanged, onLeadCreated }) {
+export function useLeadOrders({ lead, userId = null, only = null, onChanged, onLeadCreated }) {
   const [orderForm, setOrderForm] = useState(null); // { qty, notes, leadId } — a new order from the catalog
   const [payForm, setPayForm] = useState(null); // { orderId, amount, method, paid_on, note }
   const [editOrder, setEditOrder] = useState(null); // { id, description, amount, notes, proforma, paid }
+  const [delPay, setDelPay] = useState(null); // payment awaiting the delete confirmation
   const [catalog, setCatalog] = useState([]); // the 8 order items (1–4 channels × with/without installation)
   const { busy, error, run, setError } = useAsync();
   useEffect(() => { adminApi.get('/crm/catalog').then(setCatalog).catch(() => {}); }, []);
@@ -74,8 +78,10 @@ export function useLeadOrders({ lead, userId = null, onChanged, onLeadCreated })
   const orderBilling = (o) => { try { return o.billing ? JSON.parse(o.billing) : null; } catch { return null; } };
 
   const changed = async () => { await onChanged?.(); };
-  const list = lead?.orders || [];
-  const anyDialog = orderForm || payForm || editOrder || sendInv || proforma || issueInv || payLink;
+  const list = (lead?.orders || []).filter((o) => !only || o.id === only);
+  const anyDialog = Boolean(orderForm || payForm || editOrder || delPay || sendInv || proforma || issueInv || payLink);
+  // A dialog that closed takes its error with it — it must not resurface on the list.
+  useEffect(() => { if (!anyDialog) setError(null); }, [anyDialog]); // eslint-disable-line react-hooks/exhaustive-deps
   // An error of an action done straight on the list (status, delete, pay link) shows on
   // the list; one raised inside a dialog shows in that dialog.
   const sectionError = anyDialog ? null : error;
@@ -99,11 +105,14 @@ export function useLeadOrders({ lead, userId = null, onChanged, onLeadCreated })
     {/* הזמנות */}
     <div className="space-y-2">
       <div className="flex items-center justify-between">
-        <b className="text-sm">הזמנות</b>
+        <b className="text-sm">{only ? 'הזמנה' : 'הזמנות'}</b>
+        {/* one order on its own (the orders page): a new order is opened from the page itself */}
+        {!only && (
         <Button variant="ghost" className="!px-2 !py-1 text-xs"
           disabled={busy || !canAdd} onClick={() => openNew()}>
           <span className="inline-flex items-center gap-1"><Plus size={13} />הזמנה</span>
         </Button>
+        )}
       </div>
       <ErrorNote error={sectionError} />
       {list.length === 0 && <p className="text-muted text-sm">אין הזמנות עדיין.</p>}
@@ -176,7 +185,7 @@ export function useLeadOrders({ lead, userId = null, onChanged, onLeadCreated })
                   </button>
                 )}
                 <button disabled={busy} title="מחק תשלום" className="text-muted hover:text-off cursor-pointer ms-auto"
-                  onClick={() => run(async () => { await adminApi.del(`/crm/payments/${p.id}`); await changed(); })}>
+                  onClick={() => { setError(null); setDelPay(p); }}>
                   <Trash2 size={13} />
                 </button>
               </div>
@@ -285,6 +294,27 @@ export function useLeadOrders({ lead, userId = null, onChanged, onLeadCreated })
       </Modal>
 
 
+      {/* מחיקת תשלום — רק אחרי אישור */}
+      <Modal open={!!delPay} onClose={() => setDelPay(null)} title="למחוק את התשלום?">
+        {delPay && (
+          <div className="space-y-3">
+            <p className="text-sm">התשלום על סך <b>{ils(delPay.amount)}</b> ({METHODS[delPay.method] || delPay.method}, {fmtD(delPay.paid_on)}) יוסר מההזמנה, והיתרה לתשלום תגדל בהתאם.</p>
+            {delPay.doc_number && (
+              <p className="text-xs rounded-[10px] bg-[#FEF4D6] text-[#92400E] px-3 py-2">לתשלום הזה הופקה חשבונית {delPay.doc_number}. המחיקה כאן אינה מבטלת אותה בקארדקום — ביטול חשבונית נעשה רק בחשבונית זיכוי.</p>
+            )}
+            <ErrorNote error={error} />
+            <div className="flex gap-2">
+              <Button disabled={busy} onClick={() => run(async () => {
+                await adminApi.del(`/crm/payments/${delPay.id}`);
+                setDelPay(null);
+                await changed();
+              })}>כן, מחק תשלום</Button>
+              <Button variant="ghost" onClick={() => setDelPay(null)}>ביטול</Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
       {/* עריכת הזמנה — תיאור, סכום, הערות */}
       <Modal open={!!editOrder} onClose={() => setEditOrder(null)} title="עריכת הזמנה">
         {editOrder && (
@@ -307,7 +337,7 @@ export function useLeadOrders({ lead, userId = null, onChanged, onLeadCreated })
             <p className="text-xs text-muted">חשבונית שכבר הופקה לא משתנה. שינוי הסכום לא מעדכן את פירוט הפריטים שנבחרו מהקטלוג.</p>
             <ErrorNote error={error} />
             <div className="flex gap-2">
-              <Button disabled={busy || editOrder.description.trim().length < 2 || !(Number(editOrder.amount) >= 0) || editOrder.amount === ''}
+              <Button disabled={busy || editOrder.description.trim().length < 2 || !String(editOrder.amount).trim() || !(Number(editOrder.amount) > 0)}
                 onClick={() => run(async () => {
                   const o = list.find((x) => x.id === editOrder.id) || {};
                   const b = {};

@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { ShoppingCart, FileText, Plus } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { ShoppingCart, FileText, Plus, Phone, UserRound } from 'lucide-react';
 import { adminApi } from '../api.js';
-import { Card, Button, Input, ErrorNote, useAsync, SectionHead, FilterSelect, RangeFilter, rangeStamps, RANGE_LOG, Stat } from '../ui.jsx';
+import { Card, Button, Input, Modal, ErrorNote, useAsync, SectionHead, FilterSelect, RangeFilter, rangeStamps, RANGE_LOG, Stat } from '../ui.jsx';
+import { useLeadOrders } from './LeadOrders.jsx';
 
 // Admin הזמנות: every order in one list — who, what, how much, what was paid, what
 // is still owed, and the invoices issued — filtered by period, order status, payment
@@ -24,16 +25,32 @@ export function Orders() {
   const set = (k) => (v) => setF((p) => ({ ...p, [k]: v }));
   const stamps = useMemo(() => rangeStamps(f.range, f), [f.range, f.fromDate, f.fromHour, f.toDate, f.toHour]);
 
+  const load = async () => {
+    const q = new URLSearchParams();
+    for (const k of ['status', 'pay', 'pref', 'q']) if (f[k]) q.set(k, f[k]);
+    if (stamps.from) q.set('from', stamps.from);
+    if (stamps.to) q.set('to', stamps.to);
+    setData(await adminApi.get(`/crm/orders?${q}`));
+  };
   useEffect(() => {
-    const t = setTimeout(() => run(async () => {
-      const q = new URLSearchParams();
-      for (const k of ['status', 'pay', 'pref', 'q']) if (f[k]) q.set(k, f[k]);
-      if (stamps.from) q.set('from', stamps.from);
-      if (stamps.to) q.set('to', stamps.to);
-      setData(await adminApi.get(`/crm/orders?${q}`));
-    }), f.q ? 400 : 0);
+    const t = setTimeout(() => { run(load).catch(() => {}); }, f.q ? 400 : 0);
     return () => clearTimeout(t);
   }, [f]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // One order, opened right here: the same card as on the sales card and the customer
+  // card, with every action (edit, payment, invoice, proforma, pay link) — LeadOrders.jsx.
+  const [view, setView] = useState(null); // { orderId, lead } — lead = the order's sales card with its orders
+  const openOrder = (o) => run(async () => {
+    setView({ orderId: o.id, lead: await adminApi.get(`/crm/leads/${o.lead_id}`) });
+  }).catch(() => {});
+  const orders = useLeadOrders({
+    lead: view?.lead || null,
+    only: view?.orderId || null,
+    onChanged: async () => {
+      if (view) setView({ ...view, lead: await adminApi.get(`/crm/leads/${view.lead.id}`) });
+      await load(); // the row, the totals and the tiles behind the dialog
+    },
+  });
 
   const filtering = Object.keys(EMPTY).some((k) => f[k] !== EMPTY[k]);
   const t = data?.totals;
@@ -41,7 +58,7 @@ export function Orders() {
   return (
     <div className="space-y-4">
       <SectionHead title="הזמנות" />
-      <p className="text-sm text-muted -mt-2">כל ההזמנות במקום אחד. לחיצה על שורה פותחת את כרטיס המכירות של הלקוח, שם רושמים תשלום, שולחים קישור לתשלום ומפיקים חשבונית או חשבון עסקה.</p>
+      <p className="text-sm text-muted -mt-2">כל ההזמנות במקום אחד. לחיצה על שורה (או ״פתח״) פותחת את ההזמנה כאן, עם כל הפעולות: עריכה, רישום תשלום, קישור לתשלום, חשבונית וחשבון עסקה.</p>
 
       <Card className="flex gap-2 items-center flex-wrap">
         <FilterSelect className="py-2 text-sm w-36" value={f.status} onChange={(e) => set('status')(e.target.value)}>
@@ -95,11 +112,12 @@ export function Orders() {
               <th className="text-start px-3 py-2 font-medium">תשלום</th>
               <th className="text-start px-3 py-2 font-medium">סטטוס</th>
               <th className="text-start px-3 py-2 font-medium">חשבוניות</th>
+              <th className="px-3 py-2" />
             </tr>
           </thead>
           <tbody>
             {(data?.rows || []).map((o) => (
-              <tr key={o.id} onClick={() => nav(`/admin/crm?open=${o.lead_id}`)}
+              <tr key={o.id} onClick={() => openOrder(o)}
                 className={`border-b border-line cursor-pointer hover:bg-surface2/50 ${o.status === 'cancelled' ? 'opacity-50' : ''}`}>
                 <td className="px-3 py-2 text-muted">{o.id}</td>
                 <td className="px-3 py-2 whitespace-nowrap text-muted">{fmtD(o.created_at)}</td>
@@ -136,6 +154,10 @@ export function Orders() {
                     ))}
                   </div>
                 </td>
+                <td className="px-3 py-2">
+                  <Button variant="ghost" className="!px-2.5 !py-1 text-xs whitespace-nowrap" disabled={busy}
+                    onClick={(e) => { e.stopPropagation(); openOrder(o); }}>פתח</Button>
+                </td>
               </tr>
             ))}
           </tbody>
@@ -148,6 +170,24 @@ export function Orders() {
         )}
       </Card>
       {busy && !data && <p className="text-muted text-sm">טוען…</p>}
+
+      {/* הזמנה אחת, פתוחה כאן — עם כל הפעולות */}
+      <Modal open={!!view} onClose={() => setView(null)} title={view ? `הזמנה ${view.orderId} — ${view.lead.name}` : ''}>
+        {view && (
+          <div className="space-y-3">
+            {orders.section}
+            <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+              <Link to={`/admin/crm?open=${view.lead.id}`} className="text-accent-dk hover:underline inline-flex items-center gap-1">
+                <UserRound size={13} />כרטיס המכירות של הלקוח →
+              </Link>
+              <Link to={`/admin/contact?lead=${view.lead.id}`} className="text-accent-dk hover:underline inline-flex items-center gap-1">
+                <Phone size={13} />כרטיס לקוח מלא →
+              </Link>
+            </div>
+          </div>
+        )}
+      </Modal>
+      {orders.modals}
     </div>
   );
 }

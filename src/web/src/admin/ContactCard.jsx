@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
 import { adminApi } from '../api.js';
 import { Card, Button, Input, Select, ErrorNote, useAsync, SectionHead } from '../ui.jsx';
@@ -49,8 +49,12 @@ export function ContactCard() {
   const seedKey = `user=${user || ''}&lead=${lead || ''}&phone=${phone || ''}`;
 
   const [card, setCard] = useState(null);
-  // The sales card (with orders + payments) the orders tab works on — see order_lead_id.
+  // What the orders tab works on: the sales card new orders are written to
+  // (identity.order_lead_id), carrying the orders of ALL the person's sales cards —
+  // the same orders the tile counts and the money line sum.
   const [orderLead, setOrderLead] = useState(null);
+  const [ordersError, setOrdersError] = useState(null); // the orders could not be loaded — never shown as "no orders"
+  const loadSeq = useRef(0);
   const [fKind, setFKind] = useState('');
   const [fPeriod, setFPeriod] = useState('');
   const [search, setSearch] = useState('');
@@ -61,10 +65,24 @@ export function ContactCard() {
     if (user) p.set('user', user);
     if (lead) p.set('lead', lead);
     if (phone) p.set('phone', phone);
+    // A slower answer for a contact we already left must not land on this one.
+    const seq = loadSeq.current += 1;
     const c = await adminApi.get(`/contact?${p}`);
+    if (seq !== loadSeq.current) return;
     setCard(c);
-    const lid = c?.identity?.order_lead_id;
-    setOrderLead(lid ? await adminApi.get(`/crm/leads/${lid}`).catch(() => null) : null);
+    const main = c?.identity?.order_lead_id || null;
+    const ids = c?.identity?.lead_ids || (main ? [main] : []);
+    try {
+      const leads = await Promise.all(ids.map((id) => adminApi.get(`/crm/leads/${id}`)));
+      if (seq !== loadSeq.current) return;
+      const base = leads.find((l) => l.id === main) || leads[0] || null;
+      setOrderLead(base && { ...base, orders: leads.flatMap((l) => l.orders || []).sort((a, b) => b.id - a.id) });
+      setOrdersError(null);
+    } catch (e) {
+      if (seq !== loadSeq.current) return;
+      setOrderLead(null);
+      setOrdersError(e);
+    }
   };
   // Orders tab: the same list and actions as the sales card (new / edit order, payment,
   // invoice, proforma, pay link). Any change reloads the whole card — counts and money too.
@@ -74,7 +92,7 @@ export function ContactCard() {
     onChanged: () => refresh(),
     onLeadCreated: () => refresh(),
   });
-  useEffect(() => { setCard(null); setOrderLead(null); refresh().catch(setError); }, [seedKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setCard(null); setOrderLead(null); setOrdersError(null); refresh().catch(setError); }, [seedKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (error && !card) return <div className="space-y-4"><SectionHead title="כרטיס לקוח" /><ErrorNote error={error} /></div>;
   if (!card) return <div className="space-y-4"><SectionHead title="כרטיס לקוח" /><p className="text-muted p-8 text-center">טוען…</p></div>;
@@ -151,7 +169,19 @@ export function ContactCard() {
 
       {/* לשונית הזמנות: ההזמנות עצמן עם כל הפעולות — הזמנה חדשה (+), עריכה, תשלום,
           חשבונית (הפקה / הצגה / שליחה), חשבון עסקה וקישור לתשלום. ציר הזמן נשאר מתחת. */}
-      {fKind === 'order' && <Card>{orders.section}</Card>}
+      {fKind === 'order' && (
+        <Card>
+          {ordersError
+            ? (
+              <div className="space-y-2">
+                <ErrorNote error={ordersError} />
+                <p className="text-sm text-muted">ההזמנות לא נטענו — זה לא אומר שאין הזמנות.</p>
+                <Button variant="ghost" className="text-sm" onClick={() => refresh().catch(setError)}>נסו שוב</Button>
+              </div>
+            )
+            : orders.section}
+        </Card>
+      )}
 
       {/* סינון ציר הזמן */}
       <div className="flex gap-2 flex-wrap items-center">

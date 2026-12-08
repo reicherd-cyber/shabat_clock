@@ -233,6 +233,8 @@ export async function contactCard(seed) {
       user: user || null,
       lead: lead || null,
       order_lead_id: orderLeadId,
+      // Every sales card of this person — the orders tab lists the orders of all of them.
+      lead_ids: [...new Set([orderLeadId, ...leadIds].filter(Boolean))].slice(0, 20),
     },
     counts,
     finance: { billed, paid, balance: billed - paid },
