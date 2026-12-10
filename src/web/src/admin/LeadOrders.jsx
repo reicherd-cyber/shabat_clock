@@ -7,7 +7,8 @@ import { Plus, Minus, Trash2, Link2, FileText, Copy, Check, Send, Mail, MessageC
 // in one place for every page that shows them (the sales card in מכירות ולידים, the
 // orders tab of כרטיס לקוח): the list, a new order from the catalog, editing an
 // order, recording a payment, issuing / showing / sending the tax invoice-receipt,
-// the proforma (חשבון עסקה) and the card pay link.
+// the proforma (חשבון עסקה) and the card pay link — and, before there is an order,
+// the price quotes (הצעות מחיר): write, edit, send, turn into an order, cancel / restore.
 //
 // A hook, not a component: the shared Modal renders in place (no portal), so the
 // page puts `section` where the list belongs and `modals` at its own top level —
@@ -29,13 +30,19 @@ const METHODS = {
   cash: 'מזומן', transfer: 'העברה בנקאית', bit: 'ביט', credit: 'אשראי', check: "צ'ק", other: 'אחר',
 };
 const ORDER_STATUS = { open: 'פתוחה', delivered: 'סופקה', cancelled: 'בוטלה' };
+// A quote's state chip: [label, classes]. 'open' reads "נשלחה" once the office sent it.
+const QUOTE_STATE = {
+  open: ['טרם נשלחה', 'bg-surface2 text-muted'], sent: ['נשלחה ללקוח', 'bg-[#E4EFFE] text-accent-dk'],
+  approved: ['אושרה', 'bg-[#E7F6EC] text-[#006e00]'], expired: ['פג תוקף', 'bg-[#FEF4D6] text-[#92400E]'], cancelled: ['בוטלה', 'bg-surface2 text-muted'],
+};
+const fmtYmd = (s) => (s ? String(s).slice(0, 10).split('-').reverse().join('.') : '');
 const CHANNELS = { 1: 'ערוץ אחד', 2: '2 ערוצים', 3: '3 ערוצים', 4: '4 ערוצים' };
 const ils = (n) => `₪${Number(n || 0).toLocaleString('he-IL')}`;
 const fmtD = (d) => (d ? new Date(d).toLocaleDateString('he-IL', { day: 'numeric', month: 'numeric', year: '2-digit' }) : '');
 const todayYmd = () => new Date().toISOString().slice(0, 10);
 
 export function useLeadOrders({ lead, userId = null, only = null, onChanged, onLeadCreated }) {
-  const [orderForm, setOrderForm] = useState(null); // { qty, notes, leadId } — a new order from the catalog
+  const [orderForm, setOrderForm] = useState(null); // { kind: 'order' | 'quote', qty, notes, leadId, valid_until } — a new order / price quote from the catalog
   const [payForm, setPayForm] = useState(null); // { orderId, amount, method, paid_on, note }
   const [editOrder, setEditOrder] = useState(null); // { id, description, amount, notes, proforma, paid }
   const [delPay, setDelPay] = useState(null); // payment awaiting the delete confirmation
@@ -61,13 +68,19 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
   // — a payment's invoice, or an order's proforma (חשבון עסקה).
   const [sendInv, setSendInv] = useState(null);
   const invoiceDoc = (p) => ({ title: 'חשבונית', what: 'חשבונית מס-קבלה', number: p.doc_number, url: p.doc_url, endpoint: `/crm/payments/${p.id}/send-invoice` });
-  const proformaDoc = (o) => ({ title: 'חשבון עסקה', what: 'חשבון עסקה', number: o.proforma_number, url: o.proforma_url, endpoint: `/crm/orders/${o.id}/send-proforma`, shared: `/crm/orders/${o.id}/proforma-shared` });
+  const proformaDoc = (o) => ({ title: 'חשבון עסקה', what: 'חשבון עסקה', number: o.proforma_number, url: o.proforma_url, endpoint: `/crm/orders/${o.id}/send-proforma`, shared: `/crm/orders/${o.id}/proforma-shared`, sharedNote: 'חשבון העסקה מופיע' });
   const [proforma, setProforma] = useState(null); // order awaiting the 'issue a proforma' confirmation
+  // הצעות מחיר: Zimna's own document (no Cardcom / accounting software) — the customer
+  // reads and approves it on its public page; approving writes a normal order.
+  const quoteLink = (q) => `${window.location.origin}/quote/${q.token}`;
+  const quoteDoc = (q) => ({ title: 'הצעת מחיר', what: 'הצעת מחיר', number: q.id, url: quoteLink(q), endpoint: `/crm/quotes/${q.id}/send`, shared: `/crm/quotes/${q.id}/shared`, sharedNote: 'הצעת המחיר מופיעה' });
+  const [editQuote, setEditQuote] = useState(null); // { id, description, amount, notes, valid_until, sent }
+  const [quoteAct, setQuoteAct] = useState(null); // { type: 'approve' | 'cancel', q } awaiting confirmation
   const [issueInv, setIssueInv] = useState(null); // payment pending 'issue invoice now' confirmation
   // wa.me wants an international number without + or leading zero.
   const waNumber = (phone) => { const d = String(phone || '').split(',')[0].replace(/\D/g, ''); return d.startsWith('0') ? `972${d.slice(1)}` : d; };
   // A proforma shared by WhatsApp or a copied link counts as sent (the customer's page shows it from then on).
-  const noteShared = (via) => { if (sendInv?.doc.shared) adminApi.post(sendInv.doc.shared, { via }).catch(() => {}); };
+  const noteShared = (via) => { if (sendInv?.doc.shared) adminApi.post(sendInv.doc.shared, { via }).then(() => sendInv.doc.title === 'הצעת מחיר' && onChanged?.()).catch(() => {}); };
   const docText = (d) => `שלום, ${d.what === 'חשבון עסקה' ? 'מצורף' : 'מצורפת'} ${d.what} מספר ${d.number} מזימנא: ${d.url}`;
 
   // Order form helpers: quantities per catalog key; the total is display-only — the
@@ -92,7 +105,8 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
   };
   const orderById = (id) => (lead?.orders || []).find((x) => x.id === id) || null;
   const list = (lead?.orders || []).filter((o) => !only || o.id === only);
-  const anyDialog = Boolean(orderForm || payForm || editOrder || delPay || sendInv || proforma || issueInv || payLink);
+  const quotes = only ? [] : (lead?.quotes || []);
+  const anyDialog = Boolean(orderForm || payForm || editOrder || delPay || sendInv || proforma || issueInv || payLink || editQuote || quoteAct);
   // A dialog that closed takes its error with it — it must not resurface on the list.
   useEffect(() => { if (!anyDialog) setError(null); }, [anyDialog]); // eslint-disable-line react-hooks/exhaustive-deps
   // An error of an action done straight on the list (status, delete, pay link) shows on
@@ -101,7 +115,7 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
   const canAdd = Boolean(lead?.id || userId);
   // The order form. A registered customer's order goes on the sales card linked to
   // their account — found, or opened now — even when the card on screen is another one.
-  const openNew = (leadId = null) => run(async () => {
+  const openNew = (leadId = null, kind = 'order') => run(async () => {
     setError(null);
     let target = leadId || (userId && Number(lead?.user_id) !== Number(userId) ? null : lead?.id) || null;
     if (!target) {
@@ -110,11 +124,72 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
       target = r.id;
       if (Number(lead?.id) !== Number(r.id)) await onLeadCreated?.(r.id);
     }
-    setOrderForm({ qty: {}, notes: '', leadId: target });
+    setOrderForm({ kind, qty: {}, notes: '', leadId: target, valid_until: '' });
   }).catch(() => {});
+  const openNewQuote = (leadId = null) => openNew(leadId, 'quote');
 
   const section = (
     <>
+    {/* הצעות מחיר — לפני שיש הזמנה */}
+    {!only && (
+    <div className="space-y-2 mb-4">
+      <div className="flex items-center justify-between">
+        <b className="text-sm">הצעות מחיר</b>
+        <Button variant="ghost" className="!px-2 !py-1 text-xs"
+          disabled={busy || !canAdd} onClick={() => openNewQuote()}>
+          <span className="inline-flex items-center gap-1"><Plus size={13} />הצעת מחיר</span>
+        </Button>
+      </div>
+      {quotes.length === 0 && <p className="text-muted text-sm">אין הצעות מחיר.</p>}
+      {quotes.map((q) => {
+        const chip = QUOTE_STATE[q.state === 'open' && q.sent_at ? 'sent' : q.state] || QUOTE_STATE.open;
+        const party = Object.hasOwn(q, 'lead_email') ? { email: q.lead_email || '', phone: q.lead_phone || '' } : { email: lead?.email || '', phone: lead?.phone || '' };
+        return (
+          <div key={q.id} className={`border border-line rounded-[10px] p-3 space-y-2 ${q.state === 'cancelled' ? 'opacity-50' : ''}`}>
+            <div className="flex items-center gap-2 flex-wrap">
+              <b className="text-sm flex-1 min-w-0 break-words">{q.description}</b>
+              <span className="text-sm" dir="ltr">{ils(q.amount)}</span>
+              <span className={`text-[11px] font-medium rounded-full px-2 py-px whitespace-nowrap ${chip[1]}`}>{chip[0]}</span>
+              {q.state !== 'approved' && (
+                <button type="button" title="עריכת הצעת המחיר" className="text-muted hover:text-ink cursor-pointer p-1"
+                  onClick={() => { setError(null); setEditQuote({ id: q.id, description: q.description || '', amount: String(Number(q.amount)), notes: q.notes || '', valid_until: q.valid_until || '', sent: Boolean(q.sent_at) }); }}>
+                  <Pencil size={14} />
+                </button>
+              )}
+            </div>
+            <div className="text-xs text-muted">
+              הצעת מחיר {q.id} · {fmtD(q.created_at)}{q.valid_until ? ` · בתוקף עד ${fmtYmd(q.valid_until)}` : ''}{q.state === 'approved' && q.order_id ? ` · הפכה להזמנה ${q.order_id}` : ''}{q.notes ? ` · ${q.notes}` : ''}
+            </div>
+            <div className="flex items-center gap-2 text-sm flex-wrap">
+              <a href={quoteLink(q)} target="_blank" rel="noreferrer" title="פתיחת הצעת המחיר כפי שהלקוח רואה אותה"
+                className="inline-flex items-center gap-1 text-xs font-semibold rounded-full border border-accent text-accent px-2.5 py-1 hover:bg-surface2">
+                <FileText size={12} />הצג
+              </a>
+              {q.state === 'open' && (
+                <button type="button" title="שליחת הצעת המחיר ללקוח" onClick={() => { setError(null); setSendInv({ doc: quoteDoc(q), ...party, sent: null, copied: false }); }}
+                  className="inline-flex items-center gap-1 text-xs font-semibold rounded-full border border-accent text-accent px-2.5 py-1 hover:bg-surface2 cursor-pointer">
+                  <Send size={12} />שלח
+                </button>
+              )}
+              {q.state === 'cancelled' && (
+                <Button variant="ghost" className="!px-2 !py-0.5 text-xs ms-auto" disabled={busy}
+                  onClick={() => run(async () => { await adminApi.patch(`/crm/quotes/${q.id}`, { status: 'open' }); await changed(); })}>שחזר</Button>
+              )}
+              {(q.state === 'open' || q.state === 'expired') && (
+                <Button variant="ghost" className="!px-2 !py-0.5 text-xs ms-auto" disabled={busy} onClick={() => { setError(null); setQuoteAct({ type: 'cancel', q }); }}>ביטול ההצעה</Button>
+              )}
+              {q.state === 'open' && (
+                <Button variant="ghost" className="!px-2 !py-0.5 text-xs" disabled={busy} onClick={() => { setError(null); setQuoteAct({ type: 'approve', q }); }}>
+                  <span className="inline-flex items-center gap-1"><Check size={12} />הפוך להזמנה</span>
+                </Button>
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+    )}
+
     {/* הזמנות */}
     <div className="space-y-2">
       <div className="flex items-center justify-between">
@@ -259,7 +334,7 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
   const modals = (
     <>
       {/* טופס הזמנה */}
-      <Modal open={!!orderForm} onClose={() => setOrderForm(null)} title="הזמנה חדשה">
+      <Modal open={!!orderForm} onClose={() => setOrderForm(null)} title={orderForm?.kind === 'quote' ? 'הצעת מחיר חדשה' : 'הזמנה חדשה'}>
         {orderForm && (
           <div className="space-y-3">
             {lead && <p className="text-sm text-muted">עבור <b className="text-ink">{lead?.name}</b> · המחירים כוללים מע״מ</p>}
@@ -295,13 +370,23 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
             </div>
             <Input placeholder="הערות (אופציונלי)" value={orderForm.notes}
               onChange={(e) => setOrderForm({ ...orderForm, notes: e.target.value })} />
+            {orderForm.kind === 'quote' && (
+              <>
+                <div className="flex items-center gap-2">
+                  <span className="text-sm text-muted shrink-0">בתוקף עד (אופציונלי):</span>
+                  <Input type="date" min={todayYmd()} value={orderForm.valid_until} onChange={(e) => setOrderForm({ ...orderForm, valid_until: e.target.value })} />
+                </div>
+                <p className="text-xs text-muted">ההצעה נשמרת כאן ואינה נשלחת מעצמה — אחרי השמירה שולחים אותה ללקוח בלחיצה על ״שלח״. מחיר מיוחד (הנחה) קובעים בעריכת ההצעה אחרי השמירה.</p>
+              </>
+            )}
             <ErrorNote error={error} />
             <Button className="w-full" disabled={busy || !orderLines.length}
               onClick={() => run(async () => {
-                await adminApi.post(`/crm/leads/${orderForm.leadId}/orders`, { items: orderLines, notes: orderForm.notes });
+                if (orderForm.kind === 'quote') await adminApi.post(`/crm/leads/${orderForm.leadId}/quotes`, { items: orderLines, notes: orderForm.notes, valid_until: orderForm.valid_until || null });
+                else await adminApi.post(`/crm/leads/${orderForm.leadId}/orders`, { items: orderLines, notes: orderForm.notes });
                 setOrderForm(null);
                 await changed();
-              })}>שמירת הזמנה</Button>
+              })}>{orderForm.kind === 'quote' ? 'שמירת הצעת מחיר' : 'שמירת הזמנה'}</Button>
           </div>
         )}
       </Modal>
@@ -366,7 +451,67 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
         )}
       </Modal>
 
-      {/* שליחת מסמך קיים ללקוח — חשבונית או חשבון עסקה */}
+      {/* עריכת הצעת מחיר — תיאור, מחיר, הערות, תוקף */}
+      <Modal open={!!editQuote} onClose={() => setEditQuote(null)} title={editQuote ? `עריכת הצעת מחיר ${editQuote.id}` : ''}>
+        {editQuote && (
+          <div className="space-y-2">
+            <label className="block text-sm"><span className="text-muted">מה מוצע</span>
+              <Input value={editQuote.description} onChange={(e) => setEditQuote({ ...editQuote, description: e.target.value })} />
+            </label>
+            <label className="block text-sm"><span className="text-muted">מחיר כולל מע״מ (₪)</span>
+              <Input dir="ltr" inputMode="decimal" value={editQuote.amount} onChange={(e) => setEditQuote({ ...editQuote, amount: e.target.value })} />
+            </label>
+            <label className="block text-sm"><span className="text-muted">הערות (מופיעות בהצעה)</span>
+              <Input value={editQuote.notes} onChange={(e) => setEditQuote({ ...editQuote, notes: e.target.value })} />
+            </label>
+            <label className="block text-sm"><span className="text-muted">בתוקף עד (ריק = ללא הגבלה)</span>
+              <Input type="date" min={todayYmd()} value={editQuote.valid_until} onChange={(e) => setEditQuote({ ...editQuote, valid_until: e.target.value })} />
+            </label>
+            <p className="text-xs text-muted">מחיר נמוך ממחיר המחירון של הפריטים מוצג ללקוח כהנחה. מחיר גבוה ממנו מוצג עם התיאור בלבד, בלי פירוט הפריטים.</p>
+            {editQuote.sent && <p className="text-xs rounded-[10px] bg-[#FEF4D6] text-[#92400E] px-3 py-2">ההצעה כבר נשלחה ללקוח. הקישור שבידיו יציג מעכשיו את הנוסח המעודכן.</p>}
+            <ErrorNote error={error} />
+            <div className="flex gap-2">
+              <Button disabled={busy || editQuote.description.trim().length < 2 || !(Number(editQuote.amount) > 0)}
+                onClick={() => run(async () => {
+                  const q = quotes.find((x) => x.id === editQuote.id) || {};
+                  const b = {};
+                  if (editQuote.description.trim() !== String(q.description || '')) b.description = editQuote.description.trim();
+                  if (Number(editQuote.amount) !== Number(q.amount)) b.amount = Number(editQuote.amount);
+                  if ((editQuote.notes || '') !== (q.notes || '')) b.notes = editQuote.notes;
+                  if ((editQuote.valid_until || '') !== (q.valid_until || '')) b.valid_until = editQuote.valid_until || null;
+                  if (Object.keys(b).length) { await adminApi.patch(`/crm/quotes/${editQuote.id}`, b); await changed(); }
+                  setEditQuote(null);
+                })}>שמירה</Button>
+              <Button variant="ghost" onClick={() => setEditQuote(null)}>ביטול</Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* הצעת מחיר: הפיכה להזמנה / ביטול — רק אחרי אישור */}
+      <Modal open={!!quoteAct} onClose={() => setQuoteAct(null)} title={quoteAct?.type === 'approve' ? 'להפוך את ההצעה להזמנה?' : 'לבטל את הצעת המחיר?'}>
+        {quoteAct && (
+          <div className="space-y-3">
+            {quoteAct.type === 'approve' ? (
+              <p className="text-sm">תיפתח הזמנה על סך <b>{ils(quoteAct.q.amount)}</b> עבור ״{quoteAct.q.description}״, לפי הצעת מחיר {quoteAct.q.id}. ההצעה תסומן כמאושרת, וההמשך — תשלום, חשבונית — נעשה מההזמנה.</p>
+            ) : (
+              <p className="text-sm">הצעת מחיר {quoteAct.q.id} (״{quoteAct.q.description}״, {ils(quoteAct.q.amount)}) תסומן כמבוטלת: הלקוח לא יוכל לאשר אותה, והיא תרד מעמוד ההזמנות שלו. אפשר לשחזר אותה מכאן בכל עת.</p>
+            )}
+            <ErrorNote error={error} />
+            <div className="flex gap-2">
+              <Button disabled={busy} onClick={() => run(async () => {
+                if (quoteAct.type === 'approve') await adminApi.post(`/crm/quotes/${quoteAct.q.id}/approve`, {});
+                else await adminApi.patch(`/crm/quotes/${quoteAct.q.id}`, { status: 'cancelled' });
+                setQuoteAct(null);
+                await changed();
+              })}>{quoteAct.type === 'approve' ? 'כן, פתח הזמנה' : 'כן, בטל הצעה'}</Button>
+              <Button variant="ghost" onClick={() => setQuoteAct(null)}>חזרה</Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* שליחת מסמך קיים ללקוח — חשבונית, חשבון עסקה או הצעת מחיר */}
       <Modal open={!!sendInv} onClose={() => setSendInv(null)} title={sendInv ? `שליחת ${sendInv.doc.title} ${sendInv.doc.number}` : ''}>
         {sendInv && (
           <div className="space-y-3">
@@ -378,6 +523,7 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
                 <Button disabled={busy || !sendInv.email.trim()} onClick={() => run(async () => {
                   const r = await adminApi.post(sendInv.doc.endpoint, { email: sendInv.email.trim() });
                   setSendInv((s) => (s ? { ...s, sent: r.to } : s));
+                  if (sendInv.doc.title === 'הצעת מחיר') await changed(); // the quote now reads "נשלחה ללקוח"
                 })}>שלח</Button>
               </div>
               {sendInv.sent && <p className="text-xs" style={{ color: '#006e00' }}>נשלח אל <span dir="ltr">{sendInv.sent}</span> ✓</p>}
@@ -395,7 +541,7 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
                 {sendInv.copied ? <Check size={15} /> : <Copy size={15} />}{sendInv.copied ? 'הקישור הועתק' : 'העתק קישור'}
               </button>
             </div>
-            <p className="text-xs text-muted">וואטסאפ נפתח עם הודעה מוכנה למספר של הלקוח — השליחה עצמה בלחיצה שלכם.{sendInv.doc.shared ? ' אחרי שליחה בכל אחת מהדרכים, חשבון העסקה מופיע גם ללקוח בעמוד ההזמנות שלו באתר.' : ''}</p>
+            <p className="text-xs text-muted">וואטסאפ נפתח עם הודעה מוכנה למספר של הלקוח — השליחה עצמה בלחיצה שלכם.{sendInv.doc.shared ? ` אחרי שליחה בכל אחת מהדרכים, ${sendInv.doc.sharedNote} גם ללקוח בעמוד ההזמנות שלו באתר.` : ''}</p>
             <ErrorNote error={error} />
           </div>
         )}
@@ -514,5 +660,5 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
     </>
   );
 
-  return { section, modals, openNew, busy };
+  return { section, modals, openNew, openNewQuote, busy };
 }

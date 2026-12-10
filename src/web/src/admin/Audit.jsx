@@ -46,6 +46,7 @@ const ENTITIES = {
   crm_lead: { label: 'ליד', to: () => '/admin/crm' },
   crm_order: { label: 'הזמנה', to: () => '/admin/crm' },
   crm_payment: { label: 'תשלום', to: () => '/admin/crm' },
+  crm_quote: { label: 'הצעת מחיר', to: () => '/admin/crm' },
   finance_entry: { label: 'רשומת כספים', to: () => '/admin/finance' },
   installer_token: { label: 'קובץ התקנה', to: () => '/admin/devices/installers' },
   ivr_recording: { label: 'הקלטה', to: () => '/admin/recordings' },
@@ -70,6 +71,7 @@ const ACTIONS = {
   task_create: 'יצירת {e}', task_update: 'עדכון {e}', task_reorder: 'סידור מחדש של המשימות',
   crm_lead_create: 'יצירת {e}', crm_lead_update: 'עדכון {e}', crm_order_create: 'יצירת {e}', crm_order_update: 'עדכון {e}',
   crm_payment_create: 'רישום {e}', crm_payment_delete: 'מחיקת {e}',
+  crm_quote_create: 'יצירת {e}', crm_quote_update: 'עדכון {e}', crm_quote_send: 'שליחת {e} ללקוח', crm_quote_approve: 'אישור {e} (נפתחה הזמנה)',
   'finance.create': 'יצירת {e}', 'finance.update': 'עדכון {e}', 'finance.delete': 'מחיקת {e}', 'finance.restore': 'שחזור {e}',
 };
 const actionLabel = (action, entity) => {

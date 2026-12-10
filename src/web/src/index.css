@@ -172,3 +172,7 @@ body {
 @media (max-width: 639px) {
   .pill { white-space: normal; max-width: 100%; }
 }
+
+/* The public price-quote page (Quote.jsx): brand backdrop on screen, a plain sheet on paper. */
+.quote-page { background: linear-gradient(176deg,#2E4D56 0%,#2E4D56 30%,#3C5A63 58%,#6E858D 85%,#A6B0B4 100%); }
+@media print { .quote-page { background: none; } }

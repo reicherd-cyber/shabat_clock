@@ -93,6 +93,25 @@ function OrderRow({ o, first, card, onPay, busy }) {
   );
 }
 
+// A price quote the office sent — read and approved on the quote's own page.
+function QuoteRow({ q, first }) {
+  return (
+    <div className={`px-5 py-3.5 text-sm ${first ? '' : 'border-t border-line'}`}>
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <b className="min-w-0 break-words">{q.description}</b>
+        <span className="ms-auto text-muted text-[12.5px] whitespace-nowrap">הצעת מחיר {q.number} · {fmtD(q.created_at)}</span>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 mt-1.5">
+        <span>סה״כ <b dir="ltr">{ils(q.amount)}</b></span>
+        {q.valid_until && <span className="text-muted">בתוקף עד {q.valid_until.split('-').reverse().join('.')}</span>}
+        <a href={q.path} className="inline-flex items-center gap-1 text-accent-dk font-medium hover:underline whitespace-nowrap">
+          <FileText size={14} />לצפייה ואישור
+        </a>
+      </div>
+    </div>
+  );
+}
+
 export default function Order() {
   const [data, setData] = useState(null);
   const nextId = useRef(1);
@@ -156,6 +175,14 @@ export default function Order() {
 
       {data && (
         <>
+          {data.quotes?.length > 0 && (
+            <div className="mb-5">
+              <h3 className="font-bold mb-2">הצעות מחיר שממתינות לאישורכם</h3>
+              <Card flush>
+                {data.quotes.map((q, i) => <QuoteRow key={q.number} q={q} first={i === 0} />)}
+              </Card>
+            </div>
+          )}
           <h3 className="font-bold mb-2">1. המכשירים</h3>
           <Card className="space-y-3">
             {rows.map((r, idx) => {

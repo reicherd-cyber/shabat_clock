@@ -78,7 +78,9 @@ export function ContactCard() {
       const base = leads.find((l) => l.id === main) || leads[0] || null;
       // Each order keeps its OWN sales card's contact details — documents of an order from
       // another card must not default to this card's email / phone.
-      setOrderLead(base && { ...base, orders: leads.flatMap((l) => (l.orders || []).map((o) => ({ ...o, lead_email: l.email || '', lead_phone: l.phone || '' }))).sort((a, b) => b.id - a.id) });
+      setOrderLead(base && { ...base, orders: leads.flatMap((l) => (l.orders || []).map((o) => ({ ...o, lead_email: l.email || '', lead_phone: l.phone || '' }))).sort((a, b) => b.id - a.id),
+        // …and so do the price quotes of all the person's sales cards.
+        quotes: leads.flatMap((l) => (l.quotes || []).map((q) => ({ ...q, lead_email: l.email || '', lead_phone: l.phone || '' }))).sort((a, b) => b.id - a.id) });
       setOrdersError(null);
     } catch (e) {
       if (seq !== loadSeq.current) return;

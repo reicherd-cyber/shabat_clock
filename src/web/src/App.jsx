@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, NavLink, Navigate, Outlet, useNavigate, u
 import { api, adminApi, tokens, isImpersonating, registerMutationConfirm, adminRole } from './api.js';
 import Login from './user/Login.jsx';
 import Pay from './Pay.jsx';
+import Quote from './Quote.jsx';
 import Dashboard from './user/Dashboard.jsx';
 import Schedules from './user/Schedules.jsx';
 // Lazy: the calendar pulls in the Hebrew-calendar engine (~60KB gzip) — load it
@@ -459,6 +460,7 @@ export default function App() {
       <Routes>
         <Route path="/login" element={<Login />} />
         <Route path="/pay/:token" element={<Pay />} />
+        <Route path="/quote/:token" element={<Quote />} />
         <Route path="/admin/login" element={<AdminLogin />} />
         <Route path="/admin/wa-login/:token" element={<WaAdminLogin />} />
         <Route element={<UserLayout />}>

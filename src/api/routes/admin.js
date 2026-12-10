@@ -22,6 +22,7 @@ const cleanLanIp = (transport, ip) => {
 import { createUser, getUser, setPin, bcryptHash, setUserEmailAdmin } from '../../services/users.js';
 import { createOrder, addPayment, leadForUser } from '../../services/crm.js';
 import { buildCatalog, priceOrder } from '../../services/catalog.js';
+import { createQuote, listQuotes, quoteWithLead, approveQuote, cleanValidUntil } from '../../services/quotes.js';
 import { cardcomStatus, ensurePayToken, proformaCurrent, orderWithLead } from '../../services/cardcom.js';
 import { createManualDocument, createProformaDocument, docsStatus, docMethods, docsProviderName } from '../../services/invoicing.js';
 import { contactCard } from '../../services/contactCard.js';
@@ -1379,6 +1380,8 @@ const AUDIT_FROM = `
   LEFT JOIN crm_orders co ON a.entity = 'crm_order' AND co.id = a.entity_id
   LEFT JOIN crm_leads col ON col.id = co.lead_id
   LEFT JOIN crm_payments cp ON a.entity = 'crm_payment' AND cp.id = a.entity_id
+  LEFT JOIN crm_quotes cq ON a.entity = 'crm_quote' AND cq.id = a.entity_id
+  LEFT JOIN crm_leads cql ON cql.id = cq.lead_id
   LEFT JOIN finance_entries fe ON a.entity = 'finance_entry' AND fe.id = a.entity_id
   LEFT JOIN installer_tokens it ON a.entity = 'installer_token' AND it.id = a.entity_id`;
 const AUDIT_ACTOR_NAME = `CASE WHEN a.actor_type = 'admin' THEN ad.name
@@ -1398,6 +1401,7 @@ const AUDIT_ENTITY_NAME = `CASE a.entity
   WHEN 'crm_lead' THEN cl.name
   WHEN 'crm_order' THEN co.description
   WHEN 'crm_payment' THEN CONCAT('₪', FORMAT(cp.amount, 0))
+  WHEN 'crm_quote' THEN cq.description
   WHEN 'finance_entry' THEN fe.title
   WHEN 'installer_token' THEN it.label END`;
 // Second line of context: whose phone, which device the relay sits on…
@@ -1409,6 +1413,7 @@ const AUDIT_ENTITY_CTX = `CASE a.entity
   WHEN 'schedule' THEN sd.name
   WHEN 'support_message' THEN sm.topic
   WHEN 'crm_order' THEN col.name
+  WHEN 'crm_quote' THEN cql.name
   WHEN 'installer_token' THEN it.audience END`;
 
 function auditWhere(q) {
@@ -1918,7 +1923,7 @@ adminRouter.get('/crm/leads/:id', async (req, res, next) => {
     const payments = orders.length
       ? await query(`SELECT * FROM crm_payments WHERE order_id IN (${orders.map(() => '?').join(',')}) AND deleted_at IS NULL ORDER BY paid_on, id`, orders.map((o) => o.id))
       : [];
-    res.json({ ...lead, orders: orders.map((o) => ({ ...o, payments: payments.filter((p) => p.order_id === o.id) })) });
+    res.json({ ...lead, orders: orders.map((o) => ({ ...o, payments: payments.filter((p) => p.order_id === o.id) })), quotes: await listQuotes(lead.id) });
   } catch (e) { next(e); }
 });
 
@@ -2339,6 +2344,114 @@ adminRouter.post('/crm/orders/:id/proforma-shared', requireWrite, async (req, re
       await query('UPDATE crm_orders SET proforma_sent_at = UTC_TIMESTAMP() WHERE id = ? AND proforma_sent_at IS NULL', [id]);
       audit(req, 'crm_proforma_send', 'crm_order', id, { after: { via: String(req.body?.via || 'link').slice(0, 20), doc_number: o.proforma_number } });
     }
+    res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+
+// ── הצעות מחיר (crm_quotes): Zimna's own price offer, before there is an order ──
+// Built from the catalog like an order (the server prices); the office may then
+// change the wording, the price (a discount) and the validity date while it is not
+// approved. The customer reads it on the public page /quote/<token>.
+const quoteUrl = (req, token) => `${req.protocol}://${req.get('host')}/quote/${token}`;
+
+adminRouter.post('/crm/leads/:id/quotes', requireWrite, async (req, res, next) => {
+  try {
+    const priced = priceOrder(await orderCatalog(), req.body?.items);
+    if (!priced.items.length) throw errors.validation('בחרו לפחות פריט אחד', { items: 'required' });
+    const r = await createQuote({
+      leadId: Number(req.params.id), description: priced.description, amount: priced.amount, items: priced.items,
+      notes: req.body?.notes, validUntil: req.body?.valid_until, actor: adminActor(req),
+    });
+    audit(req, 'crm_quote_create', 'crm_quote', r.id, { after: { lead_id: r.lead_id, description: r.description, amount: r.amount, valid_until: r.valid_until } });
+    res.status(201).json({ id: r.id });
+  } catch (e) { next(e); }
+});
+
+// Edit, cancel or restore a quote. An approved quote is history — the order it
+// became is what gets edited from then on.
+adminRouter.patch('/crm/quotes/:id', requireWrite, async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const q = await quoteWithLead('q.id = ?', id);
+    if (!q) throw errors.notFound();
+    if (q.status === 'approved') throw errors.validation('הצעת המחיר כבר אושרה והפכה להזמנה — עורכים את ההזמנה');
+    const f = {};
+    if (req.body?.description !== undefined) {
+      f.description = String(req.body.description).trim().slice(0, 255);
+      if (f.description.length < 2) throw errors.validation('חסר תיאור', { description: 'required' });
+    }
+    if (req.body?.amount !== undefined) {
+      const amount = Number(req.body.amount);
+      if (!Number.isFinite(amount) || amount <= 0) throw errors.validation('amount must be > 0', { amount: '>0' });
+      f.amount = Math.round(amount * 100) / 100;
+    }
+    if (req.body?.notes !== undefined) f.notes = req.body.notes ? String(req.body.notes).slice(0, 255) : null;
+    if (req.body?.valid_until !== undefined) f.valid_until = cleanValidUntil(req.body.valid_until);
+    if (req.body?.status !== undefined) {
+      if (!['open', 'cancelled'].includes(req.body.status)) throw errors.validation('unknown status', { status: 'open|cancelled' });
+      f.status = req.body.status;
+    }
+    if (!Object.keys(f).length) throw errors.validation('nothing to update');
+    f.updated_at = new Date();
+    f.updated_by = adminActor(req);
+    const r = await query(
+      `UPDATE crm_quotes SET ${Object.keys(f).map((k) => `${k} = ?`).join(', ')} WHERE id = ? AND status <> 'approved'`,
+      [...Object.values(f), id],
+    );
+    if (!r.affectedRows) throw errors.validation('הצעת המחיר אושרה בינתיים — רעננו את הדף');
+    audit(req, 'crm_quote_update', 'crm_quote', id, { after: req.body });
+    res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+
+// The office turns the quote into an order (the customer agreed by phone / in person).
+adminRouter.post('/crm/quotes/:id/approve', requireWrite, async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const r = await approveQuote({ id, by: adminActor(req), actor: adminActor(req) });
+    if (!r.already) audit(req, 'crm_quote_approve', 'crm_quote', id, { after: { order_id: r.order_id, amount: r.quote.amount } });
+    res.status(r.already ? 200 : 201).json({ order_id: r.order_id, already: r.already });
+  } catch (e) { next(e); }
+});
+
+// Email the quote's link to the customer (Zimna sender, logged in the email log).
+// The address defaults to the sales card's; the admin may type another.
+adminRouter.post('/crm/quotes/:id/send', requireWrite, async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const q = await quoteWithLead('q.id = ?', id);
+    if (!q) throw errors.notFound();
+    if (q.state !== 'open') throw errors.validation(q.state === 'expired' ? 'תוקף הצעת המחיר פג — עדכנו את תאריך התוקף לפני השליחה' : 'אפשר לשלוח רק הצעת מחיר פתוחה');
+    const to = String(req.body?.email || q.lead_email || '').trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) throw errors.validation('כתובת אימייל לא תקינה', { email: 'invalid' });
+    const esc = (t) => String(t).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+    const amount = Number(q.amount).toLocaleString('he-IL');
+    const name = q.lead_name || 'לקוח';
+    const url = quoteUrl(req, q.token);
+    const until = q.valid_until ? q.valid_until.split('-').reverse().join('.') : null;
+    const bodyHtml = `<p>שלום ${esc(name)},</p><p>מצורפת הצעת מחיר מספר <b>${q.id}</b> על סך <b>₪${amount}</b> כולל מע״מ${until ? `, בתוקף עד ${until}` : ''}.</p>`
+      + `<p><a href="${esc(url)}" style="display:inline-block;background:#2E4D56;color:#ffffff;text-decoration:none;border-radius:999px;padding:10px 22px;font-weight:bold">לצפייה בהצעה ולאישורה</a></p>`
+      + '<p>לכל שאלה אנחנו כאן: 04-3131481.</p><p>תודה שפניתם לזימנא.</p>';
+    const from = String(await getSetting('email.broadcast_from', 'זימנא <noreply@zimna.co.il>')).trim();
+    const assetBase = String(await getSetting('email.asset_base', '')).trim() || `${req.protocol}://${req.get('host')}`;
+    await sendEmail({
+      to, subject: `הצעת מחיר ${q.id} — זימנא`,
+      text: `שלום ${name},\nהצעת מחיר מספר ${q.id} על סך ₪${amount} כולל מע״מ${until ? `, בתוקף עד ${until}` : ''}.\nלצפייה בהצעה ולאישורה:\n${url}\n\nזימנא · 04-3131481`,
+      html: buildEmailHtml(bodyHtml, { assetBase }), kind: 'other', userId: q.lead_user_id || null, adminId: req.auth?.adminId ?? null, ref: `quote:${q.id}`, from,
+    });
+    await query('UPDATE crm_quotes SET sent_at = COALESCE(sent_at, UTC_TIMESTAMP()) WHERE id = ?', [id]);
+    audit(req, 'crm_quote_send', 'crm_quote', id, { after: { email: to } });
+    res.json({ sent: true, to });
+  } catch (e) { next(e); }
+});
+
+// The office shared the quote another way (WhatsApp, a copied link): from now on the
+// customer's own orders page shows it too.
+adminRouter.post('/crm/quotes/:id/shared', requireWrite, async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const r = await query("UPDATE crm_quotes SET sent_at = UTC_TIMESTAMP() WHERE id = ? AND sent_at IS NULL AND status = 'open' AND deleted_at IS NULL", [id]);
+    if (r.affectedRows) audit(req, 'crm_quote_send', 'crm_quote', id, { after: { via: String(req.body?.via || 'link').slice(0, 20) } });
     res.json({ ok: true });
   } catch (e) { next(e); }
 });

@@ -13,6 +13,7 @@ import { userRouter } from './api/routes/user.js';
 import { adminRouter } from './api/routes/admin.js';
 import { accessLevelRouter } from './api/routes/accessLevel.js';
 import { payRouter } from './api/routes/pay.js';
+import { quoteRouter } from './api/routes/quote.js';
 import { internalRouter } from './api/routes/internal.js';
 import { readOnlyGuard } from './api/readOnly.js';
 
@@ -104,6 +105,7 @@ export function createApp() {
   // routers that demand a session.
   app.use('/api/v1', internalRouter); // server-to-server, shared-secret (dev → prod publish)
   app.use('/api/v1', payRouter);
+  app.use('/api/v1', quoteRouter); // public price-quote page (token-addressed, no login)
   app.use('/api/v1', authRouter);
   // adminRouter's specific /api/v1/admin prefix MUST be mounted before the catch-all
   // userRouter — userRouter.use(requireUser) would otherwise 403 every admin request.

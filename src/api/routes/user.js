@@ -25,6 +25,7 @@ import { buildCatalog, priceOrder } from '../../services/catalog.js';
 import { createOrder, leadForUser } from '../../services/crm.js';
 import { cleanBilling, parseBilling, addressLine } from '../../services/orderBilling.js';
 import { cardcomStatus, ensurePayToken, maxPayments, proformaCurrent } from '../../services/cardcom.js';
+import { listQuotes } from '../../services/quotes.js';
 
 export const userRouter = Router();
 userRouter.use(requireUser);
@@ -781,6 +782,16 @@ async function myOrders(userId) {
   });
 }
 
+// The price quotes waiting for MY answer: only ones the office has SENT (writing a
+// quote must not put it in front of the customer), still open and not past their date.
+// `path` is the quote's own page, where it is read and approved.
+async function myQuotes(userId) {
+  const leads = await query('SELECT id FROM crm_leads WHERE user_id = ? AND deleted_at IS NULL', [userId]);
+  const quotes = await listQuotes(leads.map((l) => l.id));
+  return quotes.filter((q) => q.sent_at && q.state === 'open').slice(0, 20)
+    .map((q) => ({ number: q.id, description: q.description, amount: q.amount, valid_until: q.valid_until, created_at: q.created_at, path: `/quote/${q.token}` }));
+}
+
 userRouter.get('/orders', async (req, res, next) => {
   try {
     const card = await cardcomStatus();
@@ -788,6 +799,7 @@ userRouter.get('/orders', async (req, res, next) => {
     res.json({
       catalog: buildCatalog(await getSetting('menu.info.price_table', '')).map((i) => ({ key: i.key, channels: i.channels, install: i.install, label: i.label, price: i.price })),
       orders: orders.map(({ billing, ...o }) => o),
+      quotes: await myQuotes(req.auth.userId),
       // What the customer typed on their last order — offered back so they need not retype it.
       last_billing: orders.find((o) => o.billing)?.billing || null,
       card: card.configured,

@@ -1,0 +1,67 @@
+// Public quote page endpoints — no login: the customer holds the quote's unguessable
+// token from the link the office sent (crm_quotes.token). They can read the quote
+// and approve it; approving writes an ordinary order on their sales card and tells
+// the office. Nothing is charged here — payment is the order's own pay page.
+import { Router } from 'express';
+import rateLimit from 'express-rate-limit';
+import { errors } from '../../config/errors.js';
+import { query } from '../../db/pool.js';
+import { logAction } from '../../services/audit.js';
+import { quoteWithLead, quoteLines, approveQuote } from '../../services/quotes.js';
+import { cardcomStatus, ensurePayToken } from '../../services/cardcom.js';
+
+export const quoteRouter = Router();
+const limiter = rateLimit({ windowMs: 60_000, limit: 40, standardHeaders: true, legacyHeaders: false });
+const approveLimiter = rateLimit({ windowMs: 60_000, limit: 6, standardHeaders: true, legacyHeaders: false });
+const TOKEN = /^[a-f0-9]{32}$/;
+
+// What the page shows: who it is for, what is offered, for how much, until when —
+// and, once approved, the order it became (with its pay page while something is due).
+async function summary(token) {
+  if (!TOKEN.test(String(token || ''))) throw errors.notFound();
+  const q = await quoteWithLead('q.token = ?', token);
+  if (!q) throw errors.notFound();
+  const { items, discount } = quoteLines(q);
+  let payPath = null;
+  if (q.state === 'approved' && q.order_id && (await cardcomStatus()).configured) {
+    const [o] = await query(
+      `SELECT o.status, o.amount - COALESCE((SELECT SUM(p.amount) FROM crm_payments p WHERE p.order_id = o.id AND p.deleted_at IS NULL), 0) AS due
+         FROM crm_orders o WHERE o.id = ? AND o.deleted_at IS NULL`, [q.order_id]);
+    if (o && o.status !== 'cancelled' && Number(o.due) > 0.005) payPath = `/pay/${await ensurePayToken(q.order_id)}`;
+  }
+  return {
+    number: q.id,
+    name: q.lead_name || '',
+    description: q.description,
+    items, discount,
+    amount: q.amount,
+    notes: q.notes || null,
+    valid_until: q.valid_until,
+    created_at: q.created_at,
+    state: q.state,
+    order_id: q.state === 'approved' ? q.order_id : null,
+    pay_path: payPath,
+  };
+}
+
+quoteRouter.get('/quote/:token', limiter, async (req, res, next) => {
+  try { res.json(await summary(req.params.token)); } catch (e) { next(e); }
+});
+
+quoteRouter.post('/quote/:token/approve', approveLimiter, async (req, res, next) => {
+  try {
+    if (!TOKEN.test(String(req.params.token || ''))) throw errors.notFound();
+    const q = await quoteWithLead('q.token = ?', req.params.token);
+    if (!q) throw errors.notFound();
+    const r = await approveQuote({ id: q.id, by: 'customer', actor: 'customer' });
+    if (!r.already) {
+      await logAction({ type: 'system', id: null }, 'crm_quote_approve', 'crm_quote', q.id, { after: { by: 'customer', order_id: r.order_id, amount: q.amount } });
+      // The office hears at once: an approved quote is an order waiting to be settled.
+      import('../../monitor/health.js')
+        .then((m) => m.alertAdmins(`quote_approved:${q.id}`, `הצעת מחיר אושרה — ${q.lead_name}`,
+          `${q.lead_name} אישר/ה את הצעת מחיר ${q.id}: ${q.description} — ₪${q.amount} כולל מע״מ.\nנפתחה הזמנה ${r.order_id}. יש ליצור קשר להסדרת התשלום והאספקה.`))
+        .catch((e) => console.error('[quotes] alert:', e.message));
+    }
+    res.status(r.already ? 200 : 201).json(await summary(req.params.token));
+  } catch (e) { next(e); }
+});
