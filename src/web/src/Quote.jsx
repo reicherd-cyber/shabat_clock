@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useParams, useSearchParams } from 'react-router-dom';
 import { publicApi, tokens } from './api.js';
 import { Wordmark } from './ui.jsx';
 import { Printer, MousePointerClick } from 'lucide-react';
@@ -27,6 +27,8 @@ function TotalRow({ label, value, shade }) {
 
 export default function Quote() {
   const { token } = useParams();
+  const [sp] = useSearchParams();
+  const preview = sp.get('preview') === '1'; // the office's own "הצג" link
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -152,7 +154,9 @@ export default function Quote() {
               {data.state === 'approved' && (
                 <div className="rounded-xl bg-on-bg text-on px-4 py-3 text-center">
                   <b>{justApproved ? 'ההצעה אושרה, תודה!' : 'ההצעה אושרה.'}</b>
-                  <div className="mt-0.5">{data.order_id ? `נפתחה הזמנה מספר ${data.order_id}.` : ''}{!data.pay_path && ' נציג זימנא יצור איתכם קשר להמשך.'}</div>
+                  <div className="mt-0.5">{data.order_cancelled
+                    ? `ההזמנה שנפתחה מההצעה (מספר ${data.order_id}) בוטלה. לפרטים: ${b.phone}.`
+                    : <>{data.order_id ? `נפתחה הזמנה מספר ${data.order_id}.` : ''}{!data.pay_path && ' נציג זימנא יצור איתכם קשר להמשך.'}</>}</div>
                 </div>
               )}
               {data.state === 'expired' && <p className="rounded-xl bg-[#FEF4D6] text-[#92400E] px-4 py-3 text-center">תוקף ההצעה פג. לקבלת הצעה מעודכנת: {b.phone}.</p>}
@@ -165,7 +169,11 @@ export default function Quote() {
                     <MousePointerClick size={22} />לתשלום לחץ כאן
                   </a>
                 )}
-                {open && !data.sent && <p className="rounded-xl bg-surface2 text-muted px-4 py-3 text-center">תצוגה מקדימה — ההצעה טרם נשלחה ללקוח, ואי אפשר לאשר אותה מכאן.</p>}
+                {open && !data.sent && (
+                  <p className="rounded-xl bg-surface2 text-muted px-4 py-3 text-center">
+                    {preview ? 'תצוגה מקדימה — ההצעה טרם נשלחה ללקוח, ואי אפשר לאשר אותה מכאן.' : `לאישור ההצעה צרו קשר עם זימנא: ${b.phone}.`}
+                  </p>
+                )}
                 {open && data.sent && !confirm && (
                   <button onClick={() => { setError(null); setConfirm(true); }}
                     className="inline-flex items-center gap-2 rounded-full border-2 border-[#3F6E8C] text-[#2F5D7A] px-6 h-12 text-[18px] cursor-pointer hover:bg-[#F1F6F9]">

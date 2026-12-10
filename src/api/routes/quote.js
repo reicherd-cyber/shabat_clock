@@ -42,11 +42,13 @@ async function summary(token) {
   if (!q) throw errors.notFound();
   const { items, discount } = quoteLines(q);
   let payPath = null;
-  if (q.state === 'approved' && q.order_id && (await cardPayStatus()).card) {
+  let orderGone = false; // the order this quote became was cancelled or removed since
+  if (q.state === 'approved' && q.order_id) {
     const [o] = await query(
       `SELECT o.status, o.amount - COALESCE((SELECT SUM(p.amount) FROM crm_payments p WHERE p.order_id = o.id AND p.deleted_at IS NULL), 0) AS due
          FROM crm_orders o WHERE o.id = ? AND o.deleted_at IS NULL`, [q.order_id]);
-    if (o && o.status !== 'cancelled' && Number(o.due) > 0.005) payPath = `/pay/${await ensurePayToken(q.order_id)}`;
+    orderGone = !o || o.status === 'cancelled';
+    if (!orderGone && Number(o.due) > 0.005 && (await cardPayStatus()).card) payPath = `/pay/${await ensurePayToken(q.order_id)}`;
   }
   return {
     number: q.id,
@@ -64,6 +66,7 @@ async function summary(token) {
     // Not sent by the office yet: the page is a preview — it cannot be approved from here.
     sent: Boolean(q.sent_at),
     order_id: q.state === 'approved' ? q.order_id : null,
+    order_cancelled: orderGone,
     pay_path: payPath,
   };
 }
@@ -80,6 +83,7 @@ quoteRouter.post('/quote/:token/approve', approveLimiter, async (req, res, next)
     // `version` = the stamp of the quote as the customer's page showed it when they pressed approve.
     const r = await approveQuote({ id: q.id, by: 'customer', actor: 'customer', seenVersion: req.body?.version });
     if (!r.already) {
+      if (r.recovered) console.warn(`[quotes] quote ${q.id}: an approval that had broken off was completed (order ${r.order_id})`);
       await logAction({ type: 'system', id: null }, 'crm_quote_approve', 'crm_quote', q.id, { after: { by: 'customer', order_id: r.order_id, amount: q.amount } });
       // The office hears at once: an approved quote is an order waiting to be settled.
       import('../../monitor/health.js')

@@ -163,7 +163,7 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
               הצעת מחיר {q.id} · {fmtD(q.created_at)}{q.valid_until ? ` · בתוקף עד ${fmtYmd(q.valid_until)}` : ''}{q.state === 'approved' && q.order_id ? ` · הפכה להזמנה ${q.order_id}` : ''}{q.notes ? ` · ${q.notes}` : ''}
             </div>
             <div className="flex items-center gap-2 text-sm flex-wrap">
-              <a href={quoteLink(q)} target="_blank" rel="noreferrer" title="פתיחת הצעת המחיר כפי שהלקוח רואה אותה"
+              <a href={`${quoteLink(q)}?preview=1`} target="_blank" rel="noreferrer" title="פתיחת הצעת המחיר כפי שהלקוח רואה אותה"
                 className="inline-flex items-center gap-1 text-xs font-semibold rounded-full border border-accent text-accent px-2.5 py-1 hover:bg-surface2">
                 <FileText size={12} />הצג
               </a>
@@ -184,6 +184,15 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
                 <Button variant="ghost" className="!px-2 !py-0.5 text-xs" disabled={busy} onClick={() => { setError(null); setQuoteAct({ type: 'approve', q }); }}>
                   <span className="inline-flex items-center gap-1"><Check size={12} />הפוך להזמנה</span>
                 </Button>
+              )}
+              {/* an approval that broke off before its order was written: the office completes it */}
+              {q.state === 'approved' && !q.order_id && (
+                <>
+                  <span className="text-[11px] font-medium rounded-full px-2 py-px bg-[#FEF4D6] text-[#92400E]">אושרה, אך ההזמנה לא נפתחה</span>
+                  <Button variant="ghost" className="!px-2 !py-0.5 text-xs ms-auto" disabled={busy} onClick={() => { setError(null); setQuoteAct({ type: 'approve', q }); }}>
+                    <span className="inline-flex items-center gap-1"><Check size={12} />פתח הזמנה</span>
+                  </Button>
+                </>
               )}
             </div>
           </div>

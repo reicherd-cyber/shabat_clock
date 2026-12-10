@@ -131,15 +131,22 @@ export async function approveQuote({ id, by, actor = null, seenVersion }) {
     const q = await quoteWithLead('q.id = ?', Number(id));
     if (!q) throw errors.notFound();
     if (q.state === 'approved' && q.order_id) return { quote: q, order_id: q.order_id, already: true };
+    // Approved with no order attached — an approval that broke off half way. Its
+    // order may exist (the attach failed after the order was written): find it by the
+    // mark it carries and attach it. Either way this approval is only COMPLETED now, so
+    // it is reported as new (already: false, recovered: true) and the caller logs it
+    // and tells the office — the attempt that broke off did neither.
+    let claimed = false;
     if (q.state === 'approved') {
-      // Approved, but its order was never attached (the attach failed after the order
-      // was written): find the order by the mark it carries and attach it now.
       const found = await orderOfQuote(q);
       if (found) {
         await query('UPDATE crm_quotes SET order_id = ? WHERE id = ?', [found, q.id]);
-        return { quote: q, order_id: found, already: true };
+        return { quote: q, order_id: found, already: false, recovered: true };
       }
-      throw errors.validation('הצעת המחיר כבר אושרה, אך ההזמנה לא נפתחה — פנו אלינו ונשלים זאת');
+      // No order anywhere. The customer cannot fix that; the office can: its approve
+      // (the order card's "פתח הזמנה") writes the order now — the claim is already held.
+      if (by === 'customer') throw errors.validation('הצעת המחיר כבר אושרה, אך ההזמנה לא נפתחה — פנו אלינו ונשלים זאת');
+      claimed = true;
     }
     // The public page approves only a quote the office has sent: opening the link to
     // look at a draft must not turn it into "the customer approved".
@@ -164,10 +171,12 @@ export async function approveQuote({ id, by, actor = null, seenVersion }) {
         if (Math.abs(sum - round2(q.amount)) < 0.005 && String(q.description) === catalogWording(items)) orderItems = items;
       }
     } catch { orderItems = null; }
-    const claim = await query(
-      "UPDATE crm_quotes SET status = 'approved', approved_at = UTC_TIMESTAMP(), approved_by = ?, updated_at = UTC_TIMESTAMP(), updated_by = ? WHERE id = ? AND status = 'open'",
-      [String(by || 'customer').slice(0, 32), actor, q.id]);
-    if (!claim.affectedRows) throw errors.validation('הצעת המחיר השתנתה — רעננו את הדף');
+    if (!claimed) {
+      const claim = await query(
+        "UPDATE crm_quotes SET status = 'approved', approved_at = UTC_TIMESTAMP(), approved_by = ?, updated_at = UTC_TIMESTAMP(), updated_by = ? WHERE id = ? AND status = 'open'",
+        [String(by || 'customer').slice(0, 32), actor, q.id]);
+      if (!claim.affectedRows) throw errors.validation('הצעת המחיר השתנתה — רעננו את הדף');
+    }
     const mark = quoteMark(q.id);
     let order;
     try {

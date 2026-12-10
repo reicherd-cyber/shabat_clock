@@ -15,7 +15,13 @@
 //   3. a customer already known to Rivhit may get the invoice under their OLD name / ח.פ.
 //      instead of the order's own billing details;
 //   4. a document type returned by Cardcom on a charge-only payment would skip the invoice;
-//   5. a failure before anything is sent to Rivhit leaves the payment marked "may exist".
+//   5. a failure before anything is sent to Rivhit leaves the payment marked "may exist";
+//   6. a card payment made on a TEST-mode Cardcom terminal would still get a REAL Rivhit
+//      invoice when the Rivhit token is the company's own (issueCardDocument never looks
+//      at the transaction's mode);
+//   7. settle() waits for the Rivhit invoice (lock wait + provider call, up to ~55 s)
+//      before answering the Cardcom webhook and the customer's return page — issue it
+//      after answering instead.
 // The code (services/rivhit.js, invoicing.js) stays in place; to bring it back, fix the
 // above and set RIVHIT_SUSPENDED to false.
 export const RIVHIT_SUSPENDED = true;
