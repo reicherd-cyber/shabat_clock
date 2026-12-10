@@ -89,7 +89,8 @@ export async function issueCardDocument(paymentId) {
   const [own] = await query('SELECT order_id FROM crm_payments WHERE id = ? AND deleted_at IS NULL', [id]);
   if (!own) return null;
   // The same lock the office's "issue invoice" / retry takes — one attempt at a time per order.
-  const r = await withNamedLock(invoiceOrderLock(own.order_id), 0, async () => {
+  // Waits for it: the office may be issuing another invoice of this order right now.
+  const r = await withNamedLock(invoiceOrderLock(own.order_id), 30, async () => {
     const [p] = await query("SELECT id, order_id, amount, method, DATE_FORMAT(paid_on, '%Y-%m-%d') AS paid_on, doc_type, doc_number FROM crm_payments WHERE id = ? AND deleted_at IS NULL", [id]);
     if (!p || p.doc_number || p.doc_type) return null;
     const claim = await query("UPDATE crm_payments SET doc_type = 'issuing' WHERE id = ? AND doc_type IS NULL AND doc_number IS NULL", [id]);
@@ -107,5 +108,8 @@ export async function issueCardDocument(paymentId) {
     await query('UPDATE cardcom_transactions SET doc_type = ?, doc_number = ?, doc_url = ? WHERE payment_id = ?', [doc.doc_type, doc.doc_number, doc.doc_url, id]).catch(() => {});
     return doc;
   });
-  return r.locked ? r.value : null;
+  // Still busy after the wait: the money was taken and no invoice was attempted — the
+  // caller must hear it (its "invoice missing" alert), never a quiet "nothing to do".
+  if (!r.locked) throw new Error(`invoice lock of order ${own.order_id} busy — no invoice issued for card payment ${id}`);
+  return r.value;
 }

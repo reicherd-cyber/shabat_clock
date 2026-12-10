@@ -186,5 +186,7 @@ body {
 @media print {
   .quote-page { background: none; }
   .quote-sheet { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  @page { size: A4; margin: 12mm; }
+  /* a NAMED page: only the quote sheet prints as A4 — every other page keeps the print dialog's own choices */
+  .quote-page { page: quote; }
 }
+@page quote { size: A4; margin: 12mm; }

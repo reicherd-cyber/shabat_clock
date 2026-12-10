@@ -149,19 +149,25 @@ export async function approveQuote({ id, by, actor = null, seenVersion }) {
     }
     if (q.state === 'cancelled') throw errors.validation('הצעת המחיר בוטלה');
     if (q.state === 'expired') throw errors.validation('תוקף הצעת המחיר פג — פנו אלינו לקבלת הצעה מעודכנת');
-    let items = null;
-    try { items = q.items ? JSON.parse(q.items) : null; } catch { items = null; }
+    // What the order will list is worked out BEFORE the quote is claimed: nothing that
+    // can throw may stand between the claim and the order write (a claimed quote with
+    // no order cannot be approved again). Lines that cannot be read are simply not listed.
+    // The order lists the catalog lines only when they add up to its price (lines at
+    // list price beside a discounted total would read as a mistake) and only while the
+    // quote still reads as the catalog wrote it (the invoice lists these lines, and must
+    // not list catalog products under wording the office rewrote).
+    let orderItems = null;
+    try {
+      const items = q.items ? JSON.parse(q.items) : null;
+      if (Array.isArray(items) && items.length) {
+        const sum = round2(items.reduce((a, i) => a + Number(i.total || 0), 0));
+        if (Math.abs(sum - round2(q.amount)) < 0.005 && String(q.description) === catalogWording(items)) orderItems = items;
+      }
+    } catch { orderItems = null; }
     const claim = await query(
       "UPDATE crm_quotes SET status = 'approved', approved_at = UTC_TIMESTAMP(), approved_by = ?, updated_at = UTC_TIMESTAMP(), updated_by = ? WHERE id = ? AND status = 'open'",
       [String(by || 'customer').slice(0, 32), actor, q.id]);
     if (!claim.affectedRows) throw errors.validation('הצעת המחיר השתנתה — רעננו את הדף');
-    // The order lists the catalog lines only when they add up to its price: lines at
-    // list price beside a discounted total (on the pay page, the customer's orders) would
-    // read as a mistake — a discounted quote becomes an order described by its wording.
-    const sum = Array.isArray(items) ? round2(items.reduce((a, i) => a + Number(i.total || 0), 0)) : null;
-    // …and only while the quote still reads as the catalog wrote it: the invoice lists
-    // these lines, and must not list catalog products under wording the office rewrote.
-    const orderItems = sum !== null && Math.abs(sum - round2(q.amount)) < 0.005 && String(q.description) === catalogWording(items) ? items : null;
     const mark = quoteMark(q.id);
     let order;
     try {

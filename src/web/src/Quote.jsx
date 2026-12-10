@@ -46,6 +46,7 @@ export default function Quote() {
       setJustApproved(true); setConfirm(false);
     } catch (e) {
       setError(e);
+      setConfirm(false); // whatever comes back is read again before it can be approved
       // The quote may have changed under the customer (approved elsewhere, cancelled, expired).
       publicApi.get(`/quote/${token}`).then(setData).catch(() => {});
     }
