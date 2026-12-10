@@ -151,7 +151,7 @@ export default function Quote() {
               {data.state === 'approved' && (
                 <div className="rounded-xl bg-on-bg text-on px-4 py-3 text-center">
                   <b>{justApproved ? 'ההצעה אושרה, תודה!' : 'ההצעה אושרה.'}</b>
-                  <div className="mt-0.5">נפתחה הזמנה מספר {data.order_id}.{!data.pay_path && ' נציג זימנא יצור איתכם קשר להמשך.'}</div>
+                  <div className="mt-0.5">{data.order_id ? `נפתחה הזמנה מספר ${data.order_id}.` : ''}{!data.pay_path && ' נציג זימנא יצור איתכם קשר להמשך.'}</div>
                 </div>
               )}
               {data.state === 'expired' && <p className="rounded-xl bg-[#FEF4D6] text-[#92400E] px-4 py-3 text-center">תוקף ההצעה פג. לקבלת הצעה מעודכנת: {b.phone}.</p>}
@@ -164,13 +164,14 @@ export default function Quote() {
                     <MousePointerClick size={22} />לתשלום לחץ כאן
                   </a>
                 )}
-                {open && !confirm && (
+                {open && !data.sent && <p className="rounded-xl bg-surface2 text-muted px-4 py-3 text-center">תצוגה מקדימה — ההצעה טרם נשלחה ללקוח, ואי אפשר לאשר אותה מכאן.</p>}
+                {open && data.sent && !confirm && (
                   <button onClick={() => { setError(null); setConfirm(true); }}
                     className="inline-flex items-center gap-2 rounded-full border-2 border-[#3F6E8C] text-[#2F5D7A] px-6 h-12 text-[18px] cursor-pointer hover:bg-[#F1F6F9]">
                     <MousePointerClick size={22} />לאישור ההצעה לחץ כאן
                   </button>
                 )}
-                {open && confirm && (
+                {open && data.sent && confirm && (
                   <div className="w-full max-w-md rounded-xl border border-line px-4 py-3 space-y-3">
                     <p>לאשר את ההצעה? תיפתח הזמנה על סך <b dir="ltr">{ils(data.amount)}</b> כולל מע״מ. בשלב הזה לא מתבצע חיוב.</p>
                     <div className="flex gap-2">

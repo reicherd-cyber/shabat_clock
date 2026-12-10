@@ -40,6 +40,8 @@ const CHANNELS = { 1: 'ערוץ אחד', 2: '2 ערוצים', 3: '3 ערוצים
 const ils = (n) => `₪${Number(n || 0).toLocaleString('he-IL')}`;
 const fmtD = (d) => (d ? new Date(d).toLocaleDateString('he-IL', { day: 'numeric', month: 'numeric', year: '2-digit' }) : '');
 const todayYmd = () => new Date().toISOString().slice(0, 10);
+// Today in Israel — what the server measures a quote's validity date against.
+const todayIL = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(new Date());
 
 export function useLeadOrders({ lead, userId = null, only = null, onChanged, onLeadCreated }) {
   const [orderForm, setOrderForm] = useState(null); // { kind: 'order' | 'quote', qty, notes, leadId, valid_until } — a new order / price quote from the catalog
@@ -374,7 +376,7 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
               <>
                 <div className="flex items-center gap-2">
                   <span className="text-sm text-muted shrink-0">בתוקף עד (אופציונלי):</span>
-                  <Input type="date" min={todayYmd()} value={orderForm.valid_until} onChange={(e) => setOrderForm({ ...orderForm, valid_until: e.target.value })} />
+                  <Input type="date" min={todayIL()} value={orderForm.valid_until} onChange={(e) => setOrderForm({ ...orderForm, valid_until: e.target.value })} />
                 </div>
                 <p className="text-xs text-muted">ההצעה נשמרת כאן ואינה נשלחת מעצמה — אחרי השמירה שולחים אותה ללקוח בלחיצה על ״שלח״. מחיר מיוחד (הנחה) קובעים בעריכת ההצעה אחרי השמירה.</p>
               </>
@@ -465,7 +467,7 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
               <Input value={editQuote.notes} onChange={(e) => setEditQuote({ ...editQuote, notes: e.target.value })} />
             </label>
             <label className="block text-sm"><span className="text-muted">בתוקף עד (ריק = ללא הגבלה)</span>
-              <Input type="date" min={todayYmd()} value={editQuote.valid_until} onChange={(e) => setEditQuote({ ...editQuote, valid_until: e.target.value })} />
+              <Input type="date" min={todayIL()} value={editQuote.valid_until} onChange={(e) => setEditQuote({ ...editQuote, valid_until: e.target.value })} />
             </label>
             <p className="text-xs text-muted">מחיר נמוך ממחיר המחירון של הפריטים מוצג ללקוח כהנחה. מחיר גבוה ממנו מוצג עם התיאור בלבד, בלי פירוט הפריטים.</p>
             {editQuote.sent && <p className="text-xs rounded-[10px] bg-[#FEF4D6] text-[#92400E] px-3 py-2">ההצעה כבר נשלחה ללקוח. הקישור שבידיו יציג מעכשיו את הנוסח המעודכן.</p>}
@@ -523,7 +525,8 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
                 <Button disabled={busy || !sendInv.email.trim()} onClick={() => run(async () => {
                   const r = await adminApi.post(sendInv.doc.endpoint, { email: sendInv.email.trim() });
                   setSendInv((s) => (s ? { ...s, sent: r.to } : s));
-                  if (sendInv.doc.title === 'הצעת מחיר') await changed(); // the quote now reads "נשלחה ללקוח"
+                  // the quote now reads "נשלחה ללקוח" — a failed reload must not read as a failed send
+                  if (sendInv.doc.title === 'הצעת מחיר') changed().catch(() => {});
                 })}>שלח</Button>
               </div>
               {sendInv.sent && <p className="text-xs" style={{ color: '#006e00' }}>נשלח אל <span dir="ltr">{sendInv.sent}</span> ✓</p>}

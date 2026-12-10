@@ -14,7 +14,7 @@ import { getSetting } from '../../services/settings.js';
 // The document's letterhead and its VAT line — the same details the proforma
 // (חשבון עסקה) carries. Settings, so they are changed without a deploy.
 async function letterhead() {
-  const s = async (k, d) => String(await getSetting(k, d) ?? d).trim();
+  const s = async (k, d) => String(await getSetting(k, d) ?? '').trim() || d; // an empty setting is a missing one
   // An empty or nonsensical setting is a missing one — never a document saying "מע״מ 0%".
   const rawVat = String(await getSetting('business.vat_percent', '') ?? '').trim();
   const vat = rawVat === '' ? 18 : Number(rawVat);
@@ -61,6 +61,8 @@ async function summary(token) {
     created_at: q.created_at,
     state: q.state,
     version: q.version,
+    // Not sent by the office yet: the page is a preview — it cannot be approved from here.
+    sent: Boolean(q.sent_at),
     order_id: q.state === 'approved' ? q.order_id : null,
     pay_path: payPath,
   };

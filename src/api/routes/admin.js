@@ -2121,7 +2121,7 @@ adminRouter.patch('/crm/orders/:id', requireWrite, async (req, res, next) => {
 // another admin could see that row and send a confirmed retry while the first call
 // was still running — two real invoices. Both paths take it: recording a payment
 // with an invoice holds it from before the row exists; the later-issue / retry route
-// takes it (and the per-payment lock) and is refused while it is held.
+// takes the same one and is refused while it is held.
 const invoiceOrderLock = (orderId) => `crm_invoice_order_${Number(orderId)}`;
 
 adminRouter.post('/crm/orders/:id/payments', requireWrite, async (req, res, next) => {
@@ -2226,10 +2226,10 @@ adminRouter.post('/crm/payments/:id/invoice', requireWrite, async (req, res, nex
     const [own] = await query('SELECT order_id FROM crm_payments WHERE id = ? AND deleted_at IS NULL', [id]);
     if (!own) throw errors.notFound();
     const busyMsg = 'החשבונית כבר בהפקה — המתינו לסיום לפני ניסיון נוסף';
-    const o = await withNamedLock(invoiceOrderLock(own.order_id), 0, async () => {
-      const r = await withNamedLock(`crm_invoice_${id}`, 0, work);
-      if (!r.locked) next(errors.validation(busyMsg));
-    });
+    // The order lock alone: it already serialises every invoice attempt of the order's
+    // payments. A second, nested lock held a second connection of the small lock pool
+    // per request — a handful of these at once could starve every named lock on the server.
+    const o = await withNamedLock(invoiceOrderLock(own.order_id), 0, work);
     if (!o.locked) next(errors.validation(busyMsg));
   } catch (e) { next(e); }
 });

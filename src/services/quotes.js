@@ -96,6 +96,17 @@ export async function quoteWithLead(where, value) {
   return q ? shape(q) : null;
 }
 
+// The note every order opened from a quote ends with — how such an order is found again.
+const quoteMark = (id) => `לפי הצעת מחיר ${Number(id)}`;
+// The id of the order written for this quote (by its mark), or null.
+async function orderOfQuote(q) {
+  const mark = quoteMark(q.id);
+  const [o] = await query(
+    'SELECT id FROM crm_orders WHERE lead_id = ? AND deleted_at IS NULL AND (notes = ? OR notes LIKE ?) ORDER BY id DESC LIMIT 1',
+    [q.lead_id, mark, `% · ${mark}`]);
+  return o ? o.id : null;
+}
+
 // Turn an open quote into an order. `by` = who agreed: 'customer' (the public page)
 // or the admin's stamp. One at a time per quote — two presses (the customer and the
 // office, two tabs) must not write two orders: the second finds it approved and gets
@@ -112,7 +123,19 @@ export async function approveQuote({ id, by, actor = null, seenVersion }) {
     const q = await quoteWithLead('q.id = ?', Number(id));
     if (!q) throw errors.notFound();
     if (q.state === 'approved' && q.order_id) return { quote: q, order_id: q.order_id, already: true };
-    if (q.state === 'approved') throw errors.validation('הצעת המחיר כבר אושרה, אך ההזמנה לא נפתחה — פנו אלינו ונשלים זאת');
+    if (q.state === 'approved') {
+      // Approved, but its order was never attached (the attach failed after the order
+      // was written): find the order by the mark it carries and attach it now.
+      const found = await orderOfQuote(q);
+      if (found) {
+        await query('UPDATE crm_quotes SET order_id = ? WHERE id = ?', [found, q.id]);
+        return { quote: q, order_id: found, already: true };
+      }
+      throw errors.validation('הצעת המחיר כבר אושרה, אך ההזמנה לא נפתחה — פנו אלינו ונשלים זאת');
+    }
+    // The public page approves only a quote the office has sent: opening the link to
+    // look at a draft must not turn it into "the customer approved".
+    if (by === 'customer' && !q.sent_at) throw errors.validation('הצעת המחיר עדיין לא נשלחה — אי אפשר לאשר אותה מכאן');
     if (String(seenVersion || '') !== q.version) {
       throw errors.validation('הצעת המחיר עודכנה מאז שנפתח הדף — בדקו את ההצעה המעודכנת ואשרו שוב', { version: 'changed' });
     }
@@ -129,7 +152,7 @@ export async function approveQuote({ id, by, actor = null, seenVersion }) {
     // read as a mistake — a discounted quote becomes an order described by its wording.
     const sum = Array.isArray(items) ? round2(items.reduce((a, i) => a + Number(i.total || 0), 0)) : null;
     const orderItems = sum !== null && Math.abs(sum - round2(q.amount)) < 0.005 ? items : null;
-    const mark = `לפי הצעת מחיר ${q.id}`;
+    const mark = quoteMark(q.id);
     let order;
     try {
       order = await createOrder({
@@ -140,12 +163,11 @@ export async function approveQuote({ id, by, actor = null, seenVersion }) {
       // createOrder can fail AFTER its order row was written (its follow-up update of the
       // sales card). Reopening the quote then would let a second order be written, so
       // look for the row first: found → this approval did succeed.
-      const [written] = await query(
-        'SELECT id FROM crm_orders WHERE lead_id = ? AND deleted_at IS NULL AND (notes = ? OR notes LIKE ?) ORDER BY id DESC LIMIT 1',
-        [q.lead_id, mark, `% · ${mark}`]).catch(() => [undefined]);
+      const written = await orderOfQuote(q).catch(() => null);
       if (written) {
-        await query('UPDATE crm_quotes SET order_id = ? WHERE id = ?', [written.id, q.id]).catch(() => {});
-        return { quote: q, order_id: written.id, already: false };
+        // Not attached now? The next approve / read of the quote attaches it (above).
+        await query('UPDATE crm_quotes SET order_id = ? WHERE id = ?', [written, q.id]).catch((err) => console.error(`[quotes] order ${written} of quote ${q.id} not attached: ${err.message}`));
+        return { quote: q, order_id: written, already: false };
       }
       // No order was written: the quote goes back to open, to be approved again.
       await query("UPDATE crm_quotes SET status = 'open', approved_at = NULL, approved_by = NULL WHERE id = ? AND status = 'approved' AND order_id IS NULL", [q.id]).catch(() => {});
