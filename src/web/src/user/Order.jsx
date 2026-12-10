@@ -87,6 +87,8 @@ function OrderRow({ o, first, card, onPay, busy }) {
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 mt-2.5">
           {card && <Button disabled={busy} onClick={() => onPay(o)}>לתשלום בכרטיס אשראי</Button>}
           {o.pay_pref === 'rep' && <span className="text-muted">נציג זימנא יצור איתכם קשר להסדרת התשלום.</span>}
+          {/* no card payment on this server and nobody promised a call: say how to pay */}
+          {!card && o.pay_pref !== 'rep' && <span className="text-muted">תשלום בכרטיס אשראי אינו זמין כרגע — להסדרת התשלום צרו קשר עם זימנא: <span dir="ltr">04-3131481</span>.</span>}
         </div>
       )}
     </div>

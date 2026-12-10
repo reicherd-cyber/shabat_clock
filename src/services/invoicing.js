@@ -13,6 +13,13 @@ import {
 } from './cardcom.js';
 import { rivhitConfigured, rivhitMode, rivhitIsDemo, rivhitInvoiceReceipt, rivhitProforma, RIVHIT_DOC_METHODS } from './rivhit.js';
 
+// One invoice attempt at a time per ORDER, whoever starts it: the office recording a
+// payment with an invoice, the office issuing / retrying one later (api/routes/admin.js),
+// or the automatic invoice of a card payment (issueCardDocument below). Without it a
+// retry sent while another attempt was still waiting for the provider issued a second
+// real invoice.
+export const invoiceOrderLock = (orderId) => `crm_invoice_order_${Number(orderId)}`;
+
 // For the UI: who issues documents here, is it usable, test or live, and for which
 // payment methods an invoice can be issued from the office.
 export async function docsStatus() {
@@ -79,7 +86,10 @@ export async function createProformaDocument({ orderId }) {
 export async function issueCardDocument(paymentId) {
   if (invoiceProvider() !== 'rivhit' || !rivhitConfigured()) return null;
   const id = Number(paymentId);
-  const r = await withNamedLock(`crm_invoice_${id}`, 0, async () => {
+  const [own] = await query('SELECT order_id FROM crm_payments WHERE id = ? AND deleted_at IS NULL', [id]);
+  if (!own) return null;
+  // The same lock the office's "issue invoice" / retry takes — one attempt at a time per order.
+  const r = await withNamedLock(invoiceOrderLock(own.order_id), 0, async () => {
     const [p] = await query("SELECT id, order_id, amount, method, DATE_FORMAT(paid_on, '%Y-%m-%d') AS paid_on, doc_type, doc_number FROM crm_payments WHERE id = ? AND deleted_at IS NULL", [id]);
     if (!p || p.doc_number || p.doc_type) return null;
     const claim = await query("UPDATE crm_payments SET doc_type = 'issuing' WHERE id = ? AND doc_type IS NULL AND doc_number IS NULL", [id]);

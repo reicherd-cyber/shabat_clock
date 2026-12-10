@@ -30,7 +30,9 @@ export async function query(sql, params) {
 // every request on the server then hung. With a separate pool a lock holder can
 // always get a query connection; an eleventh lock simply queues for a lock slot.
 // Created on first use, so scripts and tests that never lock open nothing extra.
-const LOCK_CONNECTIONS = 5;
+// 10: some holders keep their lock through a call to an outside provider (issuing an
+// invoice can take up to its ~25 s timeout); a few of those must not queue everyone else.
+const LOCK_CONNECTIONS = 10;
 let lockPool = null;
 const getLockPool = () => {
   lockPool ??= mysql.createPool({ ...env.db, waitForConnections: true, connectionLimit: LOCK_CONNECTIONS, timezone: 'Z' });

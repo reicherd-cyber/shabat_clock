@@ -7,6 +7,14 @@ import crypto from 'node:crypto';
 import { query, withNamedLock } from '../db/pool.js';
 import { errors } from '../config/errors.js';
 import { createOrder } from './crm.js';
+import { priceOrder } from './catalog.js';
+
+// The one-line description the catalog gives these priced lines (services/catalog.js) —
+// what a quote's description is until the office rewrites it.
+export const catalogWording = (items) => priceOrder(
+  items.map((i) => ({ key: i.key, label: i.label, channels: i.channels, install: i.install, price: i.unit })),
+  items.map((i) => ({ key: i.key, qty: i.qty })),
+).description;
 
 const round2 = (n) => Math.round(Number(n) * 100) / 100;
 
@@ -151,7 +159,9 @@ export async function approveQuote({ id, by, actor = null, seenVersion }) {
     // list price beside a discounted total (on the pay page, the customer's orders) would
     // read as a mistake — a discounted quote becomes an order described by its wording.
     const sum = Array.isArray(items) ? round2(items.reduce((a, i) => a + Number(i.total || 0), 0)) : null;
-    const orderItems = sum !== null && Math.abs(sum - round2(q.amount)) < 0.005 ? items : null;
+    // …and only while the quote still reads as the catalog wrote it: the invoice lists
+    // these lines, and must not list catalog products under wording the office rewrote.
+    const orderItems = sum !== null && Math.abs(sum - round2(q.amount)) < 0.005 && String(q.description) === catalogWording(items) ? items : null;
     const mark = quoteMark(q.id);
     let order;
     try {
@@ -163,7 +173,13 @@ export async function approveQuote({ id, by, actor = null, seenVersion }) {
       // createOrder can fail AFTER its order row was written (its follow-up update of the
       // sales card). Reopening the quote then would let a second order be written, so
       // look for the row first: found → this approval did succeed.
-      const written = await orderOfQuote(q).catch(() => null);
+      let written;
+      try { written = await orderOfQuote(q); } catch (lookup) {
+        // Cannot tell whether the order exists: the quote stays approved (a later
+        // approve finds and attaches the order, or says none was opened) — never reopened blind.
+        console.error(`[quotes] quote ${q.id}: order write failed (${e.message}) and the order could not be looked up (${lookup.message})`);
+        throw e;
+      }
       if (written) {
         // Not attached now? The next approve / read of the quote attaches it (above).
         await query('UPDATE crm_quotes SET order_id = ? WHERE id = ?', [written, q.id]).catch((err) => console.error(`[quotes] order ${written} of quote ${q.id} not attached: ${err.message}`));

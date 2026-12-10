@@ -36,4 +36,6 @@ test('invoiceParty: an empty ID on the order stays empty — the ID on the sales
   assert.equal(invoiceParty(lead, { name: 'אדם פרטי', tax_id: '' }).tax_id, null);
   assert.equal(invoiceParty(lead, { name: 'אדם פרטי', tax_id: '123456782' }).tax_id, '123456782');
   assert.equal(invoiceParty(lead, { name: 'צילום ישן בלי השדה' }).tax_id, '512345678');
+  // …but an order under the card's own name keeps the ID the office recorded
+  assert.equal(invoiceParty(lead, { name: ' חברה  ישנה ', tax_id: '' }).tax_id, '512345678');
 });

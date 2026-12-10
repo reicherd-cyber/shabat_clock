@@ -41,6 +41,7 @@ export const addressLine = (b) => (b?.street ? `${b.street} ${b.house || ''}`.tr
 
 // The party an order's invoice is issued to: the order's own billing details over
 // the sales card (an order the office wrote has none → the card as it is).
+const sameName = (a, b) => { const n = (s) => String(s || '').replace(/\s+/g, ' ').trim(); return Boolean(n(a)) && n(a) === n(b); };
 export function invoiceParty(lead, billing) {
   if (!billing) return lead;
   return {
@@ -53,7 +54,9 @@ export function invoiceParty(lead, billing) {
     // invoice under another name and left the ID empty must not get the sales card's
     // ID (an old company's ח.פ. on a private person's invoice). Only a snapshot from
     // before the field existed falls back to the card.
-    tax_id: Object.hasOwn(billing, 'tax_id') ? (billing.tax_id || null) : lead?.tax_id,
+    // The card's ID does carry over when the order is under the card's own name (a
+    // business whose ח.פ. the office recorded, ordering on the site without retyping it).
+    tax_id: billing.tax_id || (!Object.hasOwn(billing, 'tax_id') || sameName(billing.name, lead?.name) ? lead?.tax_id : null) || null,
     address: addressLine(billing),
   };
 }

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { quoteState, quoteLines, cleanValidUntil, todayIL, quoteVersion } from '../src/services/quotes.js';
+import { quoteState, quoteLines, cleanValidUntil, todayIL, quoteVersion, catalogWording } from '../src/services/quotes.js';
 
 test('quoteState: stored status wins, then the validity date (inclusive of its last day)', () => {
   assert.equal(quoteState({ status: 'open', valid_until: null }, '2026-12-10'), 'open');
@@ -16,8 +16,8 @@ test('todayIL is the Israeli calendar day, not the UTC one', () => {
 });
 
 const items = JSON.stringify([
-  { key: 'c2', label: 'שעון שבת חכם — 2 ערוצים (ללא התקנה)', qty: 2, unit: 1200, total: 2400 },
-  { key: 'c4-install', label: 'שעון שבת חכם — 4 ערוצים כולל התקנה', qty: 1, unit: 2800, total: 2800 },
+  { key: 'c2', label: 'שעון שבת חכם — 2 ערוצים (ללא התקנה)', channels: 2, install: false, qty: 2, unit: 1200, total: 2400 },
+  { key: 'c4-install', label: 'שעון שבת חכם — 4 ערוצים כולל התקנה', channels: 4, install: true, qty: 1, unit: 2800, total: 2800 },
 ]);
 
 test('quoteLines: catalog lines that sum to the price are listed with no discount', () => {
@@ -58,4 +58,8 @@ test('quoteVersion: the stamp changes with anything the customer reads, and only
   for (const change of [{ description: 'b' }, { amount: 4800 }, { notes: '' }, { valid_until: null }, { items: null }]) {
     assert.notEqual(v, quoteVersion({ ...q, ...change }));
   }
+});
+
+test('catalogWording: the description the catalog gives a set of lines', () => {
+  assert.equal(catalogWording(JSON.parse(items)), '2× 2 ערוצים, 4 ערוצים + התקנה');
 });

@@ -24,7 +24,7 @@ import { createOrder, addPayment, leadForUser, staleItemsAfterEdit } from '../..
 import { buildCatalog, priceOrder } from '../../services/catalog.js';
 import { createQuote, listQuotes, quoteWithLead, approveQuote, cleanValidUntil, quoteLock } from '../../services/quotes.js';
 import { cardPayStatus, ensurePayToken, proformaCurrent, orderWithLead } from '../../services/cardcom.js';
-import { createManualDocument, createProformaDocument, docsStatus, docMethods, docsProviderName } from '../../services/invoicing.js';
+import { createManualDocument, createProformaDocument, docsStatus, docMethods, docsProviderName, invoiceOrderLock } from '../../services/invoicing.js';
 import { contactCard } from '../../services/contactCard.js';
 import { ensureContact } from '../../services/contacts.js';
 import { bridgeCall, callMode } from '../../services/outboundCall.js';
@@ -2122,7 +2122,6 @@ adminRouter.patch('/crm/orders/:id', requireWrite, async (req, res, next) => {
 // was still running — two real invoices. Both paths take it: recording a payment
 // with an invoice holds it from before the row exists; the later-issue / retry route
 // takes the same one and is refused while it is held.
-const invoiceOrderLock = (orderId) => `crm_invoice_order_${Number(orderId)}`;
 
 adminRouter.post('/crm/orders/:id/payments', requireWrite, async (req, res, next) => {
   const work = async () => {
