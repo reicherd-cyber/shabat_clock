@@ -173,6 +173,18 @@ body {
   .pill { white-space: normal; max-width: 100%; }
 }
 
-/* The public price-quote page (Quote.jsx): brand backdrop on screen, a plain sheet on paper. */
-.quote-page { background: linear-gradient(176deg,#2E4D56 0%,#2E4D56 30%,#3C5A63 58%,#6E858D 85%,#A6B0B4 100%); }
-@media print { .quote-page { background: none; } }
+/* The public price-quote page (Quote.jsx): a document sheet on a desk-gray page, laid
+   out like the proforma (חשבון עסקה) the customer gets; on paper, the sheet alone. */
+.quote-page { background: #E9EDEE; }
+.quote-sheet { color: #1F2A2E; }
+.quote-sheet .q-teal { color: #2E4D56; }
+.quote-sheet table { border-collapse: collapse; width: 100%; }
+.quote-sheet thead th { background: #DFE5E6; font-weight: 700; border-bottom: 2px solid #2E4D56; }
+.quote-sheet tbody tr:nth-child(even) td { background: #F7F8F8; }
+.quote-sheet tbody tr:last-child td { border-bottom: 2px solid #2E4D56; }
+.quote-sheet .q-total { background: #5F7880; color: #fff; }
+@media print {
+  .quote-page { background: none; }
+  .quote-sheet { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  @page { size: A4; margin: 12mm; }
+}

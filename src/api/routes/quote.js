@@ -9,6 +9,23 @@ import { query } from '../../db/pool.js';
 import { logAction } from '../../services/audit.js';
 import { quoteWithLead, quoteLines, approveQuote } from '../../services/quotes.js';
 import { cardcomStatus, ensurePayToken } from '../../services/cardcom.js';
+import { getSetting } from '../../services/settings.js';
+
+// The document's letterhead and its VAT line — the same details the proforma
+// (חשבון עסקה) carries. Settings, so they are changed without a deploy.
+async function letterhead() {
+  const s = async (k, d) => String(await getSetting(k, d) ?? d).trim();
+  const vat = Number(await getSetting('business.vat_percent', 18));
+  return {
+    business: {
+      name: await s('business.name', 'סמארט קונטרול D&S בע"מ'),
+      address: await s('business.address', 'סיני 54'),
+      phone: await s('business.phone', '04-3131481'),
+      tax_id: await s('business.tax_id', '517415204'),
+    },
+    vat_percent: Number.isFinite(vat) && vat >= 0 && vat < 100 ? vat : 18,
+  };
+}
 
 export const quoteRouter = Router();
 const limiter = rateLimit({ windowMs: 60_000, limit: 40, standardHeaders: true, legacyHeaders: false });
@@ -32,6 +49,8 @@ async function summary(token) {
   return {
     number: q.id,
     name: q.lead_name || '',
+    email: q.lead_email || '',
+    ...(await letterhead()),
     description: q.description,
     items, discount,
     amount: q.amount,

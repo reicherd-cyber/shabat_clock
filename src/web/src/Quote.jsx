@@ -2,16 +2,28 @@ import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { publicApi, tokens } from './api.js';
 import { Wordmark } from './ui.jsx';
-import { Printer } from 'lucide-react';
+import { Printer, MousePointerClick } from 'lucide-react';
 
 // The customer's price-quote page (הצעת מחיר) — reached from the link the office
-// sends (no login; the link's token is the key). A printable document: who it is
-// for, what is offered, the price including VAT and until when it holds. "Approve"
-// (after a second, explicit press) turns the quote into an order; nothing is charged
-// here — a paid order goes through the order's own pay page.
-const ils = (n) => `₪${Number(n || 0).toLocaleString('he-IL')}`;
-const fmtD = (d) => (d ? new Date(d).toLocaleDateString('he-IL', { day: 'numeric', month: 'numeric', year: 'numeric' }) : '');
-const fmtYmd = (s) => (s ? s.split('-').reverse().join('.') : '');
+// sends (no login; the link's token is the key). One document sheet, laid out like
+// the proforma (חשבון עסקה) the customer gets from us: the business letterhead with
+// the logo, "לכבוד", the date, the title with the quote number, the items table
+// (description / quantity / unit price / total), the totals with the VAT breakdown
+// and the boxed grand total — and, where the proforma has its "pay here" button, the
+// "approve" button. Approving (after a second, explicit press) turns the quote into
+// an order; nothing is charged here. Prints as the sheet alone (A4).
+const money = (n) => Number(n || 0).toLocaleString('he-IL', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const ils = (n) => `₪${money(n)}`;
+const fmtDT = (d) => (d ? new Date(d).toLocaleString('he-IL', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }).replace(',', '') : '');
+const fmtYmd = (s) => (s ? s.split('-').reverse().join('/') : '');
+
+function TotalRow({ label, value, shade }) {
+  return (
+    <div className={`flex justify-between gap-3 px-2 py-2 ${shade ? 'bg-[#F7F8F8]' : ''}`}>
+      <span>{label}</span><span dir="ltr">{value}</span>
+    </div>
+  );
+}
 
 export default function Quote() {
   const { token } = useParams();
@@ -41,10 +53,16 @@ export default function Quote() {
   };
 
   const open = data?.state === 'open';
+  // The lines of the table: the catalog items, or the description as one line.
+  const rows = data ? (data.items || [{ label: data.description, qty: 1, unit: data.amount, total: data.amount }]) : [];
+  const listTotal = data ? data.amount + (data.discount || 0) : 0;
+  const vat = data ? Number(data.vat_percent) : 0;
+  const net = data ? Math.round((data.amount / (1 + vat / 100)) * 100) / 100 : 0;
+  const b = data?.business || {};
 
   return (
-    <div className="quote-page min-h-screen flex flex-col items-center px-4 py-8 print:p-0 print:min-h-0">
-      <div className="w-full max-w-xl bg-surface rounded-[18px] shadow-[0_10px_40px_rgba(0,0,0,.18)] overflow-hidden print:shadow-none print:rounded-none print:max-w-none">
+    <div className="quote-page min-h-screen flex flex-col items-center px-3 py-6 print:p-0 print:min-h-0">
+      <div className="quote-sheet w-full max-w-[820px] bg-white shadow-[0_4px_24px_rgba(0,0,0,.14)] print:shadow-none print:max-w-none">
         {!data && !error && <p className="p-8 text-center text-muted">טוען…</p>}
         {error && !data && (
           <p className="p-8 text-center text-off">
@@ -53,92 +71,133 @@ export default function Quote() {
         )}
 
         {data && (
-          <>
-            <div className="px-6 pt-6 pb-4 flex items-start justify-between gap-4 border-b border-line">
+          <div className="px-5 sm:px-8 pt-6 pb-5 text-[14px]">
+            {/* letterhead: the business on the right, the logo on the left */}
+            <div className="flex items-start justify-between gap-4 pb-4 border-b-2 border-[#5F7880]">
               <div className="min-w-0">
-                <h1 className="font-bold text-xl">הצעת מחיר</h1>
-                <p className="text-sm text-muted mt-0.5">מספר {data.number} · {fmtD(data.created_at)}</p>
+                <div className="q-teal font-bold text-[22px] sm:text-[28px] leading-tight break-words">{b.name}</div>
+                <div className="mt-1 leading-snug">
+                  {b.address && <div>{b.address}</div>}
+                  {b.phone && <div dir="ltr" className="text-right">{b.phone}</div>}
+                  {b.tax_id && <div className="text-muted">ח.פ. {b.tax_id}</div>}
+                </div>
               </div>
-              <div className="shrink-0"><Wordmark size={44} /></div>
+              <div className="shrink-0 hidden min-[420px]:block"><Wordmark size={84} tagline /></div>
+              <div className="shrink-0 min-[420px]:hidden"><Wordmark size={54} tagline /></div>
             </div>
 
-            <div className="px-6 py-4 space-y-4">
-              {data.name && <p className="text-sm"><span className="text-muted">לכבוד: </span><b>{data.name}</b></p>}
-
-              {data.items ? (
-                <ul className="divide-y divide-line border-y border-line">
-                  {data.items.map((it, i) => (
-                    <li key={i} className="flex justify-between gap-3 py-2.5 text-sm">
-                      <span className="min-w-0">
-                        <span className="block break-words">{it.label}</span>
-                        <span className="block text-muted text-[12.5px]">{it.qty} × <span dir="ltr">{ils(it.unit)}</span></span>
-                      </span>
-                      <span className="shrink-0 font-medium" dir="ltr">{ils(it.total)}</span>
-                    </li>
-                  ))}
-                </ul>
-              ) : <p className="text-sm border-y border-line py-2.5 break-words">{data.description}</p>}
-
-              <dl className="text-sm space-y-1">
-                {data.discount > 0 && (
+            {/* who it is for · when */}
+            <div className="flex items-start justify-between gap-4 pt-3">
+              <div className="min-w-0">
+                <div className="q-teal font-bold text-[16px]">לכבוד:</div>
+                <div className="break-words">{data.name}</div>
+                {data.email && <div dir="ltr" className="text-right break-all">{data.email}</div>}
+              </div>
+              <div className="shrink-0 text-left">
+                <div className="text-muted text-[12px]">תאריך</div>
+                <div dir="ltr">{fmtDT(data.created_at)}</div>
+                {data.valid_until && (
                   <>
-                    <div className="flex justify-between"><dt className="text-muted">מחיר מחירון</dt><dd dir="ltr">{ils(data.amount + data.discount)}</dd></div>
-                    <div className="flex justify-between"><dt className="text-muted">הנחה</dt><dd dir="ltr" style={{ color: '#006e00' }}>-{ils(data.discount)}</dd></div>
+                    <div className="text-muted text-[12px] mt-2">בתוקף עד</div>
+                    <div dir="ltr">{fmtYmd(data.valid_until)}</div>
                   </>
                 )}
-                <div className="flex justify-between text-base font-bold pt-1"><dt>סה״כ כולל מע״מ</dt><dd dir="ltr">{ils(data.amount)}</dd></div>
-              </dl>
-
-              {data.notes && <p className="text-sm break-words"><span className="text-muted">הערות: </span>{data.notes}</p>}
-              {data.valid_until && <p className="text-sm"><span className="text-muted">ההצעה בתוקף עד: </span><b>{fmtYmd(data.valid_until)}</b></p>}
-              <p className="text-[12px] text-muted leading-relaxed">הצעת מחיר אינה חשבונית. חשבונית מס-קבלה נשלחת לאחר התשלום.</p>
+              </div>
             </div>
 
-            <div className="px-6 pb-6 space-y-3">
+            <h1 className="q-teal font-bold text-[20px] text-center mt-6 mb-4">הצעת מחיר {data.number}</h1>
+
+            <table>
+              <thead>
+                <tr>
+                  <th className="text-right px-2 py-2">תאור</th>
+                  <th className="text-left px-2 py-2 w-[52px]">כמות</th>
+                  <th className="text-left px-2 py-2 w-[86px] whitespace-nowrap">מחיר יחידה</th>
+                  <th className="text-left px-2 py-2 w-[86px]">סה״כ</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((it, i) => (
+                  <tr key={i}>
+                    <td className="text-right px-2 py-2.5 break-words">{it.label}</td>
+                    <td className="text-left px-2 py-2.5" dir="ltr">{money(it.qty)}</td>
+                    <td className="text-left px-2 py-2.5" dir="ltr">{money(it.unit)}</td>
+                    <td className="text-left px-2 py-2.5" dir="ltr">{money(it.total)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
+            {/* totals — the half of the sheet under the numbers, as on the proforma */}
+            <div className="flex justify-end mt-3">
+              <div className="w-full sm:w-1/2">
+                <TotalRow label="סה״כ" value={ils(listTotal)} />
+                {data.discount > 0 && <TotalRow label="הנחה" value={`-${ils(data.discount)}`} shade />}
+                <TotalRow label="חייב במע״מ" value={ils(net)} shade={!(data.discount > 0)} />
+                <TotalRow label={`מע״מ ${money(vat)}%`} value={ils(data.amount - net)} shade={data.discount > 0} />
+                <div className="flex items-stretch border-t-2 border-[#2E4D56] font-bold text-[16px]">
+                  <span className="flex-1 px-2 py-2">סה״כ שקל</span>
+                  <span className="q-total px-4 py-2 min-w-[120px] text-left" dir="ltr">{ils(data.amount)}</span>
+                </div>
+              </div>
+            </div>
+
+            {data.notes && <p className="mt-5 break-words"><b>הערות: </b>{data.notes}</p>}
+
+            {/* the state of the quote, and the customer's answer */}
+            <div className="mt-6 space-y-3">
               {data.state === 'approved' && (
-                <div className="rounded-xl bg-on-bg text-on px-4 py-3 text-sm text-center">
+                <div className="rounded-xl bg-on-bg text-on px-4 py-3 text-center">
                   <b>{justApproved ? 'ההצעה אושרה, תודה!' : 'ההצעה אושרה.'}</b>
                   <div className="mt-0.5">נפתחה הזמנה מספר {data.order_id}.{!data.pay_path && ' נציג זימנא יצור איתכם קשר להמשך.'}</div>
                 </div>
               )}
-              {data.state === 'approved' && data.pay_path && (
-                <a href={data.pay_path} className="print:hidden flex items-center justify-center w-full h-12 rounded-full bg-accent text-white font-semibold text-[15px] hover:bg-accent-dk transition-colors">
-                  לתשלום מאובטח בכרטיס אשראי
-                </a>
-              )}
-              {data.state === 'expired' && <p className="rounded-xl bg-[#FEF4D6] text-[#92400E] px-4 py-3 text-sm text-center">תוקף ההצעה פג. לקבלת הצעה מעודכנת: 04-3131481.</p>}
-              {data.state === 'cancelled' && <p className="rounded-xl bg-surface2 text-muted px-4 py-3 text-sm text-center">הצעת המחיר בוטלה.</p>}
-              {error && <p className="text-off text-sm text-center print:hidden">{String(error.message || error)}</p>}
+              {data.state === 'expired' && <p className="rounded-xl bg-[#FEF4D6] text-[#92400E] px-4 py-3 text-center">תוקף ההצעה פג. לקבלת הצעה מעודכנת: {b.phone}.</p>}
+              {data.state === 'cancelled' && <p className="rounded-xl bg-surface2 text-muted px-4 py-3 text-center">הצעת המחיר בוטלה.</p>}
+              {error && <p className="text-off text-center print:hidden">{String(error.message || error)}</p>}
 
-              {open && !confirm && (
-                <button onClick={() => { setError(null); setConfirm(true); }}
-                  className="print:hidden w-full h-12 rounded-full bg-accent text-white font-semibold text-[15px] cursor-pointer hover:bg-accent-dk transition-colors">
-                  אישור ההצעה והזמנה
-                </button>
-              )}
-              {open && confirm && (
-                <div className="print:hidden rounded-xl border border-line px-4 py-3 space-y-3">
-                  <p className="text-sm">לאשר את ההצעה? תיפתח הזמנה על סך <b dir="ltr">{ils(data.amount)}</b> כולל מע״מ. בשלב הזה לא מתבצע חיוב.</p>
-                  <div className="flex gap-2">
-                    <button onClick={approve} disabled={busy}
-                      className="flex-1 h-11 rounded-full bg-accent text-white font-semibold text-sm cursor-pointer hover:bg-accent-dk disabled:opacity-60 transition-colors">
-                      {busy ? 'מאשר…' : 'כן, מאשר/ת'}
-                    </button>
-                    <button onClick={() => setConfirm(false)} disabled={busy}
-                      className="flex-1 h-11 rounded-full border border-line text-sm cursor-pointer hover:bg-surface2">ביטול</button>
+              <div className="print:hidden flex flex-col items-center gap-3">
+                {data.state === 'approved' && data.pay_path && (
+                  <a href={data.pay_path} className="inline-flex items-center gap-2 rounded-full border-2 border-[#3F6E8C] text-[#2F5D7A] px-6 h-12 text-[18px] hover:bg-[#F1F6F9]">
+                    <MousePointerClick size={22} />לתשלום לחץ כאן
+                  </a>
+                )}
+                {open && !confirm && (
+                  <button onClick={() => { setError(null); setConfirm(true); }}
+                    className="inline-flex items-center gap-2 rounded-full border-2 border-[#3F6E8C] text-[#2F5D7A] px-6 h-12 text-[18px] cursor-pointer hover:bg-[#F1F6F9]">
+                    <MousePointerClick size={22} />לאישור ההצעה לחץ כאן
+                  </button>
+                )}
+                {open && confirm && (
+                  <div className="w-full max-w-md rounded-xl border border-line px-4 py-3 space-y-3">
+                    <p>לאשר את ההצעה? תיפתח הזמנה על סך <b dir="ltr">{ils(data.amount)}</b> כולל מע״מ. בשלב הזה לא מתבצע חיוב.</p>
+                    <div className="flex gap-2">
+                      <button onClick={approve} disabled={busy}
+                        className="flex-1 h-11 rounded-full bg-accent text-white font-semibold cursor-pointer hover:bg-accent-dk disabled:opacity-60 transition-colors">
+                        {busy ? 'מאשר…' : 'כן, מאשר/ת'}
+                      </button>
+                      <button onClick={() => setConfirm(false)} disabled={busy}
+                        className="flex-1 h-11 rounded-full border border-line cursor-pointer hover:bg-surface2">ביטול</button>
+                    </div>
                   </div>
-                </div>
-              )}
-              <button onClick={() => window.print()}
-                className="print:hidden w-full inline-flex items-center justify-center gap-1.5 h-10 rounded-full border border-line text-sm cursor-pointer hover:bg-surface2">
-                <Printer size={15} />הדפסה / שמירה כ-PDF
-              </button>
+                )}
+              </div>
             </div>
-          </>
+
+            <div className="mt-10 pt-3 border-t border-[#5F7880] text-center text-[12px] text-muted">
+              הצעת מחיר אינה חשבונית מס · חשבונית מס-קבלה נשלחת לאחר התשלום · המחירים כוללים מע״מ
+            </div>
+          </div>
         )}
       </div>
-      {tokens.user && <a href="/order" className="print:hidden mt-5 text-white/90 text-sm underline">חזרה להזמנות שלי</a>}
-      <p className="mt-6 text-white/60 text-xs print:text-muted print:mt-3">זימנא · 04-3131481</p>
+
+      {data && (
+        <button onClick={() => window.print()}
+          className="print:hidden mt-4 inline-flex items-center justify-center gap-1.5 h-10 px-5 rounded-full border border-line bg-white text-sm cursor-pointer hover:bg-surface2">
+          <Printer size={15} />הדפסה / שמירה כ-PDF
+        </button>
+      )}
+      {tokens.user && <a href="/order" className="print:hidden mt-4 text-accent-dk text-sm underline">חזרה להזמנות שלי</a>}
     </div>
   );
 }
