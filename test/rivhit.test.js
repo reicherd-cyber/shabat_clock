@@ -14,10 +14,15 @@ const ORDER = { id: 7, description: '2 ערוצים + התקנה, 2× 4 ערוצ
 const TYPES = { cash: 2, transfer: 9, bit: 10, credit: 12 };
 
 test('invoiceProvider: rivhit only when this server says so; anything else is cardcom', () => {
-  assert.equal(invoiceProvider({ INVOICE_PROVIDER: 'rivhit' }), 'rivhit');
-  assert.equal(invoiceProvider({ INVOICE_PROVIDER: ' Rivhit ' }), 'rivhit');
-  assert.equal(invoiceProvider({}), 'cardcom');
-  assert.equal(invoiceProvider({ INVOICE_PROVIDER: 'other' }), 'cardcom');
+  assert.equal(invoiceProvider({ INVOICE_PROVIDER: 'rivhit' }, false), 'rivhit');
+  assert.equal(invoiceProvider({ INVOICE_PROVIDER: ' Rivhit ' }, false), 'rivhit');
+  assert.equal(invoiceProvider({}, false), 'cardcom');
+  assert.equal(invoiceProvider({ INVOICE_PROVIDER: 'other' }, false), 'cardcom');
+});
+
+test('Rivhit is suspended: every server issues documents with Cardcom, whatever its environment says', () => {
+  assert.equal(invoiceProvider({ INVOICE_PROVIDER: 'rivhit' }), 'cardcom');
+  assert.equal(invoiceProvider({ INVOICE_PROVIDER: 'rivhit' }, true), 'cardcom');
 });
 
 test('demo token is recognised, whatever its letter case', () => {
