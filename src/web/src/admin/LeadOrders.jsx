@@ -49,7 +49,7 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
   const [catalog, setCatalog] = useState([]); // the 8 order items (1–4 channels × with/without installation)
   const { busy, error, run, setError } = useAsync();
   useEffect(() => { adminApi.get('/crm/catalog').then(setCatalog).catch(() => {}); }, []);
-  const [cardcom, setCardcom] = useState({ configured: false, mode: 'test' }); // is Cardcom usable + test/live
+  const [cardcom, setCardcom] = useState({ configured: false, card: false, mode: 'test' }); // is Cardcom usable + test/live; card = may a card payment be offered here
   const [payLink, setPayLink] = useState(null); // { url, copied } — the customer's pay link for an order
   useEffect(() => { adminApi.get('/crm/cardcom').then(setCardcom).catch(() => {}); }, []);
   const showPayLink = (orderId) => run(async () => {
@@ -311,13 +311,13 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
                   <span className="inline-flex items-center gap-1"><FileText size={12} />חשבון עסקה</span>
                 </Button>
               )}
-              {o.status !== 'cancelled' && left > 0 && cardcom.configured && (
+              {o.status !== 'cancelled' && left > 0 && cardcom.card && (
                 <Button variant="ghost" className={`!px-2 !py-0.5 text-xs ${docs.configured ? '' : 'ms-auto'}`} disabled={busy} onClick={() => showPayLink(o.id)}>
                   <span className="inline-flex items-center gap-1"><Link2 size={12} />קישור לתשלום בכרטיס</span>
                 </Button>
               )}
               {o.status !== 'cancelled' && (
-                <Button variant="ghost" className={`!px-2 !py-0.5 text-xs ${left > 0 && (cardcom.configured || docs.configured) ? '' : 'ms-auto'}`}
+                <Button variant="ghost" className={`!px-2 !py-0.5 text-xs ${left > 0 && (cardcom.card || docs.configured) ? '' : 'ms-auto'}`}
                   onClick={() => { setError(null); setPayForm({ orderId: o.id, amount: left > 0 ? String(left) : '', method: '', paid_on: todayYmd(), note: '', reference: '', invoice: docs.configured }); }}>
                   <span className="inline-flex items-center gap-1"><Plus size={12} />תשלום</span>
                 </Button>
@@ -640,7 +640,7 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
                 </span>
               </label>
             )}
-            {payForm.method === 'credit' && cardcom.configured && !canInvoice('credit') && (
+            {payForm.method === 'credit' && cardcom.card && !canInvoice('credit') && (
               <p className="text-xs text-muted">לחיוב בכרטיס עם חשבונית אוטומטית השתמשו ב״קישור לתשלום בכרטיס״. כאן נרשם תשלום שכבר התקבל, ללא חשבונית.</p>
             )}
             <ErrorNote error={error} />

@@ -24,7 +24,7 @@ import { getSetting } from '../../services/settings.js';
 import { buildCatalog, priceOrder } from '../../services/catalog.js';
 import { createOrder, leadForUser } from '../../services/crm.js';
 import { cleanBilling, parseBilling, addressLine } from '../../services/orderBilling.js';
-import { cardcomStatus, ensurePayToken, maxPayments, proformaCurrent } from '../../services/cardcom.js';
+import { cardPayStatus, ensurePayToken, maxPayments, proformaCurrent } from '../../services/cardcom.js';
 import { listQuotes } from '../../services/quotes.js';
 
 export const userRouter = Router();
@@ -794,7 +794,7 @@ async function myQuotes(userId) {
 
 userRouter.get('/orders', async (req, res, next) => {
   try {
-    const card = await cardcomStatus();
+    const card = await cardPayStatus();
     const orders = await myOrders(req.auth.userId);
     res.json({
       catalog: buildCatalog(await getSetting('menu.info.price_table', '')).map((i) => ({ key: i.key, channels: i.channels, install: i.install, label: i.label, price: i.price })),
@@ -802,7 +802,7 @@ userRouter.get('/orders', async (req, res, next) => {
       quotes: await myQuotes(req.auth.userId),
       // What the customer typed on their last order — offered back so they need not retype it.
       last_billing: orders.find((o) => o.billing)?.billing || null,
-      card: card.configured,
+      card: card.card,
       max_payments: await maxPayments(),
     });
   } catch (e) { next(e); }
@@ -816,7 +816,7 @@ userRouter.post('/orders', orderLimiter, async (req, res, next) => {
     if (!priced.items.length) throw errors.validation('בחרו לפחות פריט אחד', { items: 'required' });
     const { billing, fields } = cleanBilling(req.body?.billing);
     if (fields) throw errors.validation(`חסר או לא תקין: ${Object.values(fields).join(', ')}`, fields);
-    if (pay === 'card' && !(await cardcomStatus()).configured) throw errors.validation('תשלום בכרטיס אינו זמין כרגע — אפשר להזמין ולשלם מול נציג');
+    if (pay === 'card' && !(await cardPayStatus()).card) throw errors.validation('תשלום בכרטיס אינו זמין כרגע — אפשר להזמין ולשלם מול נציג');
     const open = (await myOrders(req.auth.userId)).filter((o) => o.status === 'open' && o.due > 0).length;
     if (open >= MAX_UNPAID_ORDERS) throw errors.validation('יש כבר כמה הזמנות פתוחות שלא שולמו. אפשר לשלם אותן, או לפנות אלינו כדי לבטל.');
     const actor = actorStr(actorOf(req));
@@ -848,7 +848,7 @@ userRouter.post('/orders/:id/pay', orderLimiter, async (req, res, next) => {
     if (!order) throw errors.notFound();
     if (order.status === 'cancelled') throw errors.validation('ההזמנה בוטלה');
     if (!(order.due > 0)) throw errors.validation('ההזמנה כבר שולמה במלואה');
-    if (!(await cardcomStatus()).configured) throw errors.validation('תשלום בכרטיס אינו זמין כרגע');
+    if (!(await cardPayStatus()).card) throw errors.validation('תשלום בכרטיס אינו זמין כרגע');
     const token = await ensurePayToken(order.id);
     await act(req, 'pay_link', 'crm_order', order.id);
     res.json({ pay_path: `/pay/${token}` });

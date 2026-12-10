@@ -8,7 +8,7 @@ import { errors } from '../../config/errors.js';
 import { query } from '../../db/pool.js';
 import { logAction } from '../../services/audit.js';
 import { quoteWithLead, quoteLines, approveQuote } from '../../services/quotes.js';
-import { cardcomStatus, ensurePayToken } from '../../services/cardcom.js';
+import { cardPayStatus, ensurePayToken } from '../../services/cardcom.js';
 import { getSetting } from '../../services/settings.js';
 
 // The document's letterhead and its VAT line — the same details the proforma
@@ -40,7 +40,7 @@ async function summary(token) {
   if (!q) throw errors.notFound();
   const { items, discount } = quoteLines(q);
   let payPath = null;
-  if (q.state === 'approved' && q.order_id && (await cardcomStatus()).configured) {
+  if (q.state === 'approved' && q.order_id && (await cardPayStatus()).card) {
     const [o] = await query(
       `SELECT o.status, o.amount - COALESCE((SELECT SUM(p.amount) FROM crm_payments p WHERE p.order_id = o.id AND p.deleted_at IS NULL), 0) AS due
          FROM crm_orders o WHERE o.id = ? AND o.deleted_at IS NULL`, [q.order_id]);

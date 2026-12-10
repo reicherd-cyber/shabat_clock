@@ -164,6 +164,22 @@ export async function cardcomStatus() {
   return { configured: Boolean(credsFor(mode)), mode };
 }
 
+// SUSPENDED (owner's decision, 2026-12-10): paying by card is switched off on the
+// LIVE terminal (production) until the Rivhit accounting work is finished — no card
+// option for customers, no pay links from the office, no new payment pages. A server
+// in TEST mode (dev) keeps it, so the flow can still be tested there. Payments already
+// in flight are still verified and recorded (settle / webhook), and Cardcom documents
+// are not affected. To bring it back: set CARD_PAYMENTS_SUSPENDED_LIVE to false.
+export const CARD_PAYMENTS_SUSPENDED_LIVE = true;
+export const CARD_OFF_MSG = 'תשלום בכרטיס אשראי אינו זמין כרגע — לתשלום צרו קשר עם זימנא: 04-3131481';
+// Pure: status = { configured, mode }.
+export const cardPayAllowed = (status, suspended = CARD_PAYMENTS_SUSPENDED_LIVE) => Boolean(status?.configured) && !(suspended && status.mode === 'live');
+// For everything that offers or opens a card payment: cardcomStatus() + `card`.
+export async function cardPayStatus() {
+  const s = await cardcomStatus();
+  return { ...s, card: cardPayAllowed(s) };
+}
+
 // ── orders ────────────────────────────────────────────────────────────────────
 
 const ORDER_SQL = `SELECT o.id, o.lead_id, o.description, o.amount, o.status, o.items, o.pay_token, o.billing,
@@ -209,6 +225,7 @@ async function openPaymentPage({ payToken, baseUrl, actor = null, fresh = false 
   const { order, lead, due } = found;
   if (order.status === 'cancelled') throw errors.validation('ההזמנה בוטלה');
   if (!(due > 0)) throw errors.validation('ההזמנה כבר שולמה במלואה');
+  if (!(await cardPayStatus()).card) throw errors.validation(CARD_OFF_MSG);
   const c = await creds();
   // One open page per order: a second press (another tab, a spouse with the same
   // link) gets the SAME Cardcom page back instead of a second page for the full

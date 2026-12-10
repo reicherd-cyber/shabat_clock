@@ -143,3 +143,12 @@ test('proformaCurrent: only while it asks for exactly what is owed on an open or
   assert.equal(proformaCurrent({ status: 'open', proforma_number: null, proforma_amount: null }, 5600), false, 'none issued');
   assert.equal(proformaCurrent({ ...o, proforma_amount: '0.30' }, 0.1 + 0.2), true, 'float dust is not a difference');
 });
+
+test('card payments are suspended on the live terminal only: a test-mode server keeps them', async () => {
+  const { cardPayAllowed, CARD_PAYMENTS_SUSPENDED_LIVE } = await import('../src/services/cardcom.js');
+  assert.equal(CARD_PAYMENTS_SUSPENDED_LIVE, true);
+  assert.equal(cardPayAllowed({ configured: true, mode: 'live' }), false);
+  assert.equal(cardPayAllowed({ configured: true, mode: 'test' }), true);
+  assert.equal(cardPayAllowed({ configured: false, mode: 'test' }), false);
+  assert.equal(cardPayAllowed({ configured: true, mode: 'live' }, false), true);
+});

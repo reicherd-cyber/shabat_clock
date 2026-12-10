@@ -23,7 +23,7 @@ import { createUser, getUser, setPin, bcryptHash, setUserEmailAdmin } from '../.
 import { createOrder, addPayment, leadForUser } from '../../services/crm.js';
 import { buildCatalog, priceOrder } from '../../services/catalog.js';
 import { createQuote, listQuotes, quoteWithLead, approveQuote, cleanValidUntil, quoteLock } from '../../services/quotes.js';
-import { cardcomStatus, ensurePayToken, proformaCurrent, orderWithLead } from '../../services/cardcom.js';
+import { cardPayStatus, ensurePayToken, proformaCurrent, orderWithLead } from '../../services/cardcom.js';
 import { createManualDocument, createProformaDocument, docsStatus, docMethods, docsProviderName } from '../../services/invoicing.js';
 import { contactCard } from '../../services/contactCard.js';
 import { ensureContact } from '../../services/contacts.js';
@@ -2039,13 +2039,15 @@ adminRouter.get('/crm/catalog', async (req, res, next) => {
 // invoice controls on the order card.
 adminRouter.get('/crm/cardcom', async (req, res, next) => {
   // + docs: who issues the documents on this server (Cardcom or Rivhit) and for which payment methods.
-  try { res.json({ ...(await cardcomStatus()), docs: await docsStatus() }); } catch (e) { next(e); }
+  // + card: may a card payment be offered here (off on the live terminal while suspended).
+  try { res.json({ ...(await cardPayStatus()), docs: await docsStatus() }); } catch (e) { next(e); }
 });
 
 // The customer's own pay link for an order (stable; the card page itself is opened
 // on Cardcom when the customer presses "pay").
 adminRouter.post('/crm/orders/:id/pay-link', requireWrite, async (req, res, next) => {
   try {
+    if (!(await cardPayStatus()).card) throw errors.validation('תשלום בכרטיס אשראי מושבת כרגע בשרת הזה — אין קישור תשלום');
     const token = await ensurePayToken(Number(req.params.id));
     audit(req, 'crm_order_pay_link', 'crm_order', Number(req.params.id));
     res.json({ url: `${req.protocol}://${req.get('host')}/pay/${token}` });
@@ -2312,7 +2314,7 @@ adminRouter.post('/crm/orders/:id/send-proforma', requireWrite, async (req, res,
     const amount = Number(o.proforma_amount).toLocaleString('he-IL');
     const name = lead.name || 'לקוח';
     const btn = (href, label, bg) => `<p><a href="${esc(href)}" style="display:inline-block;background:${bg};color:#ffffff;text-decoration:none;border-radius:999px;padding:10px 22px;font-weight:bold">${label}</a></p>`;
-    const canPay = (await cardcomStatus()).configured;
+    const canPay = (await cardPayStatus()).card;
     const payUrl = canPay ? `${req.protocol}://${req.get('host')}/pay/${await ensurePayToken(id)}` : null;
     const bodyHtml = `<p>שלום ${esc(name)},</p><p>מצורף חשבון עסקה מספר <b>${o.proforma_number}</b> על סך <b>₪${amount}</b>.</p>`
       + btn(o.proforma_url, 'לצפייה בחשבון העסקה', '#2E4D56')
