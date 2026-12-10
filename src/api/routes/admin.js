@@ -2416,8 +2416,8 @@ adminRouter.patch('/crm/quotes/:id', requireWrite, async (req, res, next) => {
 adminRouter.post('/crm/quotes/:id/approve', requireWrite, async (req, res, next) => {
   try {
     const id = Number(req.params.id);
-    const seen = Number(req.body?.amount);
-    const r = await approveQuote({ id, by: adminActor(req), actor: adminActor(req), seenAmount: Number.isFinite(seen) && req.body?.amount !== undefined && req.body?.amount !== null ? seen : undefined });
+    // `version` = the stamp of the quote as the admin's screen showed it (services/quotes.js).
+    const r = await approveQuote({ id, by: adminActor(req), actor: adminActor(req), seenVersion: req.body?.version });
     if (!r.already) audit(req, 'crm_quote_approve', 'crm_quote', id, { after: { order_id: r.order_id, amount: r.quote.amount } });
     res.status(r.already ? 200 : 201).json({ order_id: r.order_id, already: r.already });
   } catch (e) { next(e); }

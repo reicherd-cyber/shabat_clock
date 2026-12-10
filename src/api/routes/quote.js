@@ -15,7 +15,9 @@ import { getSetting } from '../../services/settings.js';
 // (חשבון עסקה) carries. Settings, so they are changed without a deploy.
 async function letterhead() {
   const s = async (k, d) => String(await getSetting(k, d) ?? d).trim();
-  const vat = Number(await getSetting('business.vat_percent', 18));
+  // An empty or nonsensical setting is a missing one — never a document saying "מע״מ 0%".
+  const rawVat = String(await getSetting('business.vat_percent', '') ?? '').trim();
+  const vat = rawVat === '' ? 18 : Number(rawVat);
   return {
     business: {
       name: await s('business.name', 'סמארט קונטרול D&S בע"מ'),
@@ -23,7 +25,7 @@ async function letterhead() {
       phone: await s('business.phone', '04-3131481'),
       tax_id: await s('business.tax_id', '517415204'),
     },
-    vat_percent: Number.isFinite(vat) && vat >= 0 && vat < 100 ? vat : 18,
+    vat_percent: Number.isFinite(vat) && vat > 0 && vat < 100 ? vat : 18,
   };
 }
 
@@ -58,6 +60,7 @@ async function summary(token) {
     valid_until: q.valid_until,
     created_at: q.created_at,
     state: q.state,
+    version: q.version,
     order_id: q.state === 'approved' ? q.order_id : null,
     pay_path: payPath,
   };
@@ -72,10 +75,8 @@ quoteRouter.post('/quote/:token/approve', approveLimiter, async (req, res, next)
     if (!TOKEN.test(String(req.params.token || ''))) throw errors.notFound();
     const q = await quoteWithLead('q.token = ?', req.params.token);
     if (!q) throw errors.notFound();
-    // `amount` = the price the customer's page showed when they pressed approve.
-    const seen = req.body?.amount === undefined || req.body?.amount === null ? undefined : Number(req.body.amount);
-    if (seen !== undefined && !Number.isFinite(seen)) throw errors.validation('amount');
-    const r = await approveQuote({ id: q.id, by: 'customer', actor: 'customer', seenAmount: seen });
+    // `version` = the stamp of the quote as the customer's page showed it when they pressed approve.
+    const r = await approveQuote({ id: q.id, by: 'customer', actor: 'customer', seenVersion: req.body?.version });
     if (!r.already) {
       await logAction({ type: 'system', id: null }, 'crm_quote_approve', 'crm_quote', q.id, { after: { by: 'customer', order_id: r.order_id, amount: q.amount } });
       // The office hears at once: an approved quote is an order waiting to be settled.

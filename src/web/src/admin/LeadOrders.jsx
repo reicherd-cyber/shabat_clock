@@ -455,7 +455,7 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
       <Modal open={!!editQuote} onClose={() => setEditQuote(null)} title={editQuote ? `עריכת הצעת מחיר ${editQuote.id}` : ''}>
         {editQuote && (
           <div className="space-y-2">
-            <label className="block text-sm"><span className="text-muted">מה מוצע</span>
+            <label className="block text-sm"><span className="text-muted">מה מוצע (מופיע בהצעה מתחת לכותרת)</span>
               <Input value={editQuote.description} onChange={(e) => setEditQuote({ ...editQuote, description: e.target.value })} />
             </label>
             <label className="block text-sm"><span className="text-muted">מחיר כולל מע״מ (₪)</span>
@@ -500,7 +500,7 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
             <ErrorNote error={error} />
             <div className="flex gap-2">
               <Button disabled={busy} onClick={() => run(async () => {
-                if (quoteAct.type === 'approve') await adminApi.post(`/crm/quotes/${quoteAct.q.id}/approve`, { amount: Number(quoteAct.q.amount) });
+                if (quoteAct.type === 'approve') await adminApi.post(`/crm/quotes/${quoteAct.q.id}/approve`, { version: quoteAct.q.version });
                 else await adminApi.patch(`/crm/quotes/${quoteAct.q.id}`, { status: 'cancelled' });
                 setQuoteAct(null);
                 await changed();

@@ -42,7 +42,9 @@ export function quoteLines(q) {
 export function cleanValidUntil(v, today = todayIL()) {
   if (v === null || v === undefined || String(v).trim() === '') return null;
   const s = String(v).trim().slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || Number.isNaN(new Date(`${s}T00:00:00Z`).getTime())) throw errors.validation('תאריך התוקף אינו תקין', { valid_until: 'date' });
+  // Round-tripped: JS rolls an impossible day over ("02-31" → 3 March) instead of refusing it.
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(s) ? new Date(`${s}T00:00:00Z`) : null;
+  if (!d || Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== s) throw errors.validation('תאריך התוקף אינו תקין', { valid_until: 'date' });
   if (s < today) throw errors.validation('תאריך התוקף כבר עבר', { valid_until: 'past' });
   return s;
 }
@@ -52,7 +54,13 @@ export const quoteLock = (id) => `crm_quote_${Number(id)}`;
 
 const COLS = `q.id, q.lead_id, q.description, q.items, q.amount, q.notes, DATE_FORMAT(q.valid_until, '%Y-%m-%d') AS valid_until,
               q.status, q.token, q.sent_at, q.approved_at, q.approved_by, q.order_id, q.created_at`;
-const shape = (q) => ({ ...q, amount: Number(q.amount), state: quoteState(q) });
+// A stamp of everything the customer reads on the quote. Whoever approves sends back
+// the stamp of the page they were looking at; a quote edited since has another one.
+export function quoteVersion(q) {
+  const text = JSON.stringify([String(q.description || ''), String(q.items || ''), round2(q.amount), String(q.notes || ''), String(q.valid_until || '')]);
+  return crypto.createHash('sha256').update(text, 'utf8').digest('hex').slice(0, 16);
+}
+const shape = (q) => ({ ...q, amount: Number(q.amount), state: quoteState(q), version: quoteVersion(q) });
 
 export async function createQuote({ leadId, description, amount, notes = null, items = null, validUntil = null, actor = null }) {
   const desc = String(description || '').trim();
@@ -92,20 +100,21 @@ export async function quoteWithLead(where, value) {
 // or the admin's stamp. One at a time per quote — two presses (the customer and the
 // office, two tabs) must not write two orders: the second finds it approved and gets
 // the order the first one wrote ({ already: true }).
-// `seenAmount` = the price on the screen of whoever pressed: the office may have
-// edited the quote since that page was loaded, and nobody approves a price they did
-// not see — a different price is refused and the page reloads.
+// `seenVersion` = the stamp (quoteVersion) of the quote as it stood on the screen of
+// whoever pressed: the office may have edited it since that page was loaded, and nobody
+// approves wording or a price they did not see — another stamp is refused and the page
+// reloads. Required: an approval that does not say what it saw is refused.
 // The quote is CLAIMED (status → approved) before the order is written and the order
 // is attached after: a failure in between can leave an approved quote with no order
 // (refused below, the office sorts it out) but never two orders for one quote.
-export async function approveQuote({ id, by, actor = null, seenAmount = undefined }) {
+export async function approveQuote({ id, by, actor = null, seenVersion }) {
   const r = await withNamedLock(quoteLock(id), 10, async () => {
     const q = await quoteWithLead('q.id = ?', Number(id));
     if (!q) throw errors.notFound();
     if (q.state === 'approved' && q.order_id) return { quote: q, order_id: q.order_id, already: true };
     if (q.state === 'approved') throw errors.validation('הצעת המחיר כבר אושרה, אך ההזמנה לא נפתחה — פנו אלינו ונשלים זאת');
-    if (seenAmount !== undefined && seenAmount !== null && Math.abs(round2(seenAmount) - round2(q.amount)) >= 0.005) {
-      throw errors.validation('הצעת המחיר עודכנה מאז שנפתח הדף — בדקו את ההצעה המעודכנת ואשרו שוב', { amount: 'changed' });
+    if (String(seenVersion || '') !== q.version) {
+      throw errors.validation('הצעת המחיר עודכנה מאז שנפתח הדף — בדקו את ההצעה המעודכנת ואשרו שוב', { version: 'changed' });
     }
     if (q.state === 'cancelled') throw errors.validation('הצעת המחיר בוטלה');
     if (q.state === 'expired') throw errors.validation('תוקף הצעת המחיר פג — פנו אלינו לקבלת הצעה מעודכנת');
@@ -115,13 +124,29 @@ export async function approveQuote({ id, by, actor = null, seenAmount = undefine
       "UPDATE crm_quotes SET status = 'approved', approved_at = UTC_TIMESTAMP(), approved_by = ?, updated_at = UTC_TIMESTAMP(), updated_by = ? WHERE id = ? AND status = 'open'",
       [String(by || 'customer').slice(0, 32), actor, q.id]);
     if (!claim.affectedRows) throw errors.validation('הצעת המחיר השתנתה — רעננו את הדף');
+    // The order lists the catalog lines only when they add up to its price: lines at
+    // list price beside a discounted total (on the pay page, the customer's orders) would
+    // read as a mistake — a discounted quote becomes an order described by its wording.
+    const sum = Array.isArray(items) ? round2(items.reduce((a, i) => a + Number(i.total || 0), 0)) : null;
+    const orderItems = sum !== null && Math.abs(sum - round2(q.amount)) < 0.005 ? items : null;
+    const mark = `לפי הצעת מחיר ${q.id}`;
     let order;
     try {
       order = await createOrder({
-        leadId: q.lead_id, description: q.description, amount: q.amount, items: Array.isArray(items) ? items : null,
-        notes: [q.notes, `לפי הצעת מחיר ${q.id}`].filter(Boolean).join(' · ').slice(0, 255), actor,
+        leadId: q.lead_id, description: q.description, amount: q.amount, items: orderItems,
+        notes: [q.notes ? String(q.notes).slice(0, 255 - mark.length - 3) : null, mark].filter(Boolean).join(' · '), actor,
       });
     } catch (e) {
+      // createOrder can fail AFTER its order row was written (its follow-up update of the
+      // sales card). Reopening the quote then would let a second order be written, so
+      // look for the row first: found → this approval did succeed.
+      const [written] = await query(
+        'SELECT id FROM crm_orders WHERE lead_id = ? AND deleted_at IS NULL AND (notes = ? OR notes LIKE ?) ORDER BY id DESC LIMIT 1',
+        [q.lead_id, mark, `% · ${mark}`]).catch(() => [undefined]);
+      if (written) {
+        await query('UPDATE crm_quotes SET order_id = ? WHERE id = ?', [written.id, q.id]).catch(() => {});
+        return { quote: q, order_id: written.id, already: false };
+      }
       // No order was written: the quote goes back to open, to be approved again.
       await query("UPDATE crm_quotes SET status = 'open', approved_at = NULL, approved_by = NULL WHERE id = ? AND status = 'approved' AND order_id IS NULL", [q.id]).catch(() => {});
       throw e;

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { quoteState, quoteLines, cleanValidUntil, todayIL } from '../src/services/quotes.js';
+import { quoteState, quoteLines, cleanValidUntil, todayIL, quoteVersion } from '../src/services/quotes.js';
 
 test('quoteState: stored status wins, then the validity date (inclusive of its last day)', () => {
   assert.equal(quoteState({ status: 'open', valid_until: null }, '2026-12-10'), 'open');
@@ -47,4 +47,15 @@ test('cleanValidUntil: empty means no end date; a past or malformed date is refu
   assert.throws(() => cleanValidUntil('2026-12-09', '2026-12-10'));
   assert.throws(() => cleanValidUntil('31/12/2026', '2026-12-10'));
   assert.throws(() => cleanValidUntil('2026-13-45', '2026-12-10'));
+  assert.throws(() => cleanValidUntil('2027-02-30', '2026-12-10')); // JS would roll it over to 2 March
+  assert.throws(() => cleanValidUntil('2027-04-31', '2026-12-10'));
+});
+
+test('quoteVersion: the stamp changes with anything the customer reads, and only with that', () => {
+  const q = { description: 'a', items, amount: '4900.00', notes: 'n', valid_until: '2027-01-31', status: 'open', sent_at: null };
+  const v = quoteVersion(q);
+  assert.equal(v, quoteVersion({ ...q, amount: 4900, status: 'cancelled', sent_at: new Date() }));
+  for (const change of [{ description: 'b' }, { amount: 4800 }, { notes: '' }, { valid_until: null }, { items: null }]) {
+    assert.notEqual(v, quoteVersion({ ...q, ...change }));
+  }
 });

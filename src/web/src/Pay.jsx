@@ -112,14 +112,14 @@ export default function Pay() {
                 <p className="rounded-xl bg-off-bg text-off px-4 py-3 text-sm text-center">{back === 'cancel' ? 'התשלום בוטל.' : 'התשלום לא עבר.'} לא בוצע חיוב — אפשר לנסות שוב.</p>
               )}
               {error && data && <p className="text-off text-sm text-center">{String(error.message || error)}</p>}
-              {data.cancelled ? <p className="text-center text-sm text-muted">ההזמנה בוטלה.</p> : data.card_off && !settled ? (
+              {data.cancelled ? <p className="text-center text-sm text-muted">ההזמנה בוטלה.</p> : !settled && !checking && (back !== 'ok' || failedNow) && (data.card_off ? (
                 <p className="rounded-xl bg-[#FEF4D6] text-[#92400E] px-4 py-3 text-sm text-center">תשלום בכרטיס אשראי אינו זמין כרגע. לתשלום צרו קשר עם זימנא: 04-3131481.</p>
-              ) : !settled && !checking && (back !== 'ok' || failedNow) && (
+              ) : (
                 <button onClick={pay} disabled={busy}
                   className="w-full h-12 rounded-full bg-accent text-white font-semibold text-[15px] cursor-pointer hover:bg-accent-dk disabled:opacity-60 transition-colors">
                   {busy ? 'פותח דף תשלום…' : `לתשלום מאובטח · ${ils(data.due)}`}
                 </button>
-              )}
+              ))}
               {!settled && !data.cancelled && !data.card_off && data.max_payments > 1 && <p className="text-xs text-center">אפשר לחלק את התשלום עד {data.max_payments} תשלומים — בוחרים בדף התשלום.</p>}
               {!settled && !data.card_off && <p className="text-[11px] text-muted text-center leading-relaxed">התשלום מתבצע בדף מאובטח של קארדקום. פרטי הכרטיס אינם נשמרים אצלנו. חשבונית תישלח לאחר התשלום.</p>}
             </div>

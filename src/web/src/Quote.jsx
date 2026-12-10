@@ -42,7 +42,7 @@ export default function Quote() {
   const approve = async () => {
     setBusy(true); setError(null);
     try {
-      setData(await publicApi.post(`/quote/${token}/approve`, { amount: data.amount })); // the price on screen — a quote edited since is refused
+      setData(await publicApi.post(`/quote/${token}/approve`, { version: data.version })); // what this page showed — a quote edited since is refused
       setJustApproved(true); setConfirm(false);
     } catch (e) {
       setError(e);
@@ -105,7 +105,9 @@ export default function Quote() {
               </div>
             </div>
 
-            <h1 className="q-teal font-bold text-[20px] text-center mt-6 mb-4">הצעת מחיר {data.number}</h1>
+            <h1 className={`q-teal font-bold text-[20px] text-center mt-6 ${data.items ? 'mb-1' : 'mb-4'}`}>הצעת מחיר {data.number}</h1>
+            {/* the office's own wording — with catalog lines in the table it would otherwise not be on the sheet */}
+            {data.items && <p className="text-center mb-4 break-words">{data.description}</p>}
 
             <table>
               <thead>
