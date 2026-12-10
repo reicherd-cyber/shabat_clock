@@ -184,9 +184,6 @@ export default function Quote() {
               </div>
             </div>
 
-            <div className="mt-10 pt-3 border-t border-[#5F7880] text-center text-[12px] text-muted">
-              הצעת מחיר אינה חשבונית מס · חשבונית מס-קבלה נשלחת לאחר התשלום · המחירים כוללים מע״מ
-            </div>
           </div>
         )}
       </div>

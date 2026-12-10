@@ -3,8 +3,8 @@
 // needs neither Cardcom nor the accounting software): the customer opens it on a
 // public page by its unguessable token (/quote/<token>), and approving it — by the
 // customer on that page, or by the office — writes a normal crm_orders row
-// (order_id). The quote number IS the id; numbering starts at 1001 so it can never
-// be mistaken for an order number (12475+). Soft statuses only, stamped like the
+// (order_id). The quote number IS the id; this table starts counting at 1001 and
+// migration 113 raises that to the owner's chosen first number, 15753. Soft statuses only, stamped like the
 // other CRM tables. Additive and idempotent.
 export const FIRST_QUOTE_NUMBER = 1001;
 
