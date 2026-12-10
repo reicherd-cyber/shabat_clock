@@ -20,7 +20,7 @@ const cleanLanIp = (transport, ip) => {
   return v;
 };
 import { createUser, getUser, setPin, bcryptHash, setUserEmailAdmin } from '../../services/users.js';
-import { createOrder, addPayment, leadForUser } from '../../services/crm.js';
+import { createOrder, addPayment, leadForUser, staleItemsAfterEdit } from '../../services/crm.js';
 import { buildCatalog, priceOrder } from '../../services/catalog.js';
 import { createQuote, listQuotes, quoteWithLead, approveQuote, cleanValidUntil, quoteLock } from '../../services/quotes.js';
 import { cardPayStatus, ensurePayToken, proformaCurrent, orderWithLead } from '../../services/cardcom.js';
@@ -2101,7 +2101,9 @@ adminRouter.patch('/crm/orders/:id', requireWrite, async (req, res, next) => {
     if (!Object.keys(f).length) throw errors.validation('nothing to update');
     // The proforma on file describes the order as it WAS: a new description or
     // amount makes it a different document — drop it (Cardcom keeps its copy).
-    if (f.description !== undefined || f.amount !== undefined) Object.assign(f, PROFORMA_CLEARED);
+    // The catalog lines go with it when the wording or the price really changed — the
+    // invoice lists them, and must not list the original products under a new description.
+    if (f.description !== undefined || f.amount !== undefined) Object.assign(f, PROFORMA_CLEARED, await staleItemsAfterEdit(Number(req.params.id), f));
     f.updated_at = new Date();
     f.updated_by = adminActor(req);
     const r = await query(
@@ -2114,7 +2116,16 @@ adminRouter.patch('/crm/orders/:id', requireWrite, async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// One invoice attempt at a time per ORDER. A payment recorded WITH an invoice writes
+// its row (doc_type='issuing') and only then calls the provider; without this lock
+// another admin could see that row and send a confirmed retry while the first call
+// was still running — two real invoices. Both paths take it: recording a payment
+// with an invoice holds it from before the row exists; the later-issue / retry route
+// takes it (and the per-payment lock) and is refused while it is held.
+const invoiceOrderLock = (orderId) => `crm_invoice_order_${Number(orderId)}`;
+
 adminRouter.post('/crm/orders/:id/payments', requireWrite, async (req, res, next) => {
+  const work = async () => {
   try {
     const method = String(req.body?.method || 'cash');
     const paidOn = String(req.body?.paid_on || '').slice(0, 10);
@@ -2153,6 +2164,12 @@ adminRouter.post('/crm/orders/:id/payments', requireWrite, async (req, res, next
     }
     audit(req, 'crm_payment_create', 'crm_payment', r.id, { after: { order_id: r.order_id, amount: r.amount, method: r.method, paid_on: r.paid_on, doc_number: doc?.doc_number || null } });
     res.status(201).json({ id: r.id, doc_url: doc?.doc_url || null, doc_number: doc?.doc_number || null });
+  } catch (e) { next(e); }
+  };
+  try {
+    if (!req.body?.issue_document) { await work(); return; }
+    const l = await withNamedLock(invoiceOrderLock(req.params.id), 0, work);
+    if (!l.locked) next(errors.validation('חשבונית אחרת להזמנה הזאת בהפקה כרגע — המתינו לסיום ונסו שוב. התשלום לא נרשם.'));
   } catch (e) { next(e); }
 });
 
@@ -2206,8 +2223,14 @@ adminRouter.post('/crm/payments/:id/invoice', requireWrite, async (req, res, nex
   }
   };
   try {
-    const r = await withNamedLock(`crm_invoice_${id}`, 0, work);
-    if (!r.locked) next(errors.validation('החשבונית כבר בהפקה — המתינו לסיום לפני ניסיון נוסף'));
+    const [own] = await query('SELECT order_id FROM crm_payments WHERE id = ? AND deleted_at IS NULL', [id]);
+    if (!own) throw errors.notFound();
+    const busyMsg = 'החשבונית כבר בהפקה — המתינו לסיום לפני ניסיון נוסף';
+    const o = await withNamedLock(invoiceOrderLock(own.order_id), 0, async () => {
+      const r = await withNamedLock(`crm_invoice_${id}`, 0, work);
+      if (!r.locked) next(errors.validation(busyMsg));
+    });
+    if (!o.locked) next(errors.validation(busyMsg));
   } catch (e) { next(e); }
 });
 

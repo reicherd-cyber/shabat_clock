@@ -30,3 +30,10 @@ test('addressLine / invoiceParty: the order details win over the sales card; non
   assert.equal(parseBilling('{bad'), null);
   assert.equal(parseBilling(null), null);
 });
+
+test('invoiceParty: an empty ID on the order stays empty — the ID on the sales card belongs to someone else', () => {
+  const lead = { id: 5, name: 'חברה ישנה', tax_id: '512345678' };
+  assert.equal(invoiceParty(lead, { name: 'אדם פרטי', tax_id: '' }).tax_id, null);
+  assert.equal(invoiceParty(lead, { name: 'אדם פרטי', tax_id: '123456782' }).tax_id, '123456782');
+  assert.equal(invoiceParty(lead, { name: 'צילום ישן בלי השדה' }).tax_id, '512345678');
+});

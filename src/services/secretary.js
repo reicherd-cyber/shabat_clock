@@ -26,7 +26,7 @@ import { isValidIvrDigit } from './ivrCode.js';
 import { localParts } from './time.js';
 import { costUsd, totalInputTokens, quickAnswerParams } from './aiPricing.js';
 import { aiAllowed } from './aiBudget.js';
-import { createLead, findLeads, createOrder, addPayment, listOpenOrders, PAYMENT_METHODS, CRM_STATUSES, devicesCsv } from './crm.js';
+import { createLead, findLeads, createOrder, addPayment, listOpenOrders, PAYMENT_METHODS, CRM_STATUSES, devicesCsv, staleItemsAfterEdit } from './crm.js';
 import { createFinanceEntry, updateFinanceEntry, softDeleteFinanceEntry, getFinance } from './finance.js';
 import { insertReply, cleanReplyBody, notifyUserOfReply } from './supportThread.js';
 import { interpretCommand } from './nlu.js';
@@ -372,6 +372,7 @@ async function runRead(name, input, ctx) {
       if (!Object.keys(f).length) throw new Error('אין מה לעדכן');
       // a changed description or amount retires the proforma on file (see admin PATCH /crm/orders/:id)
       if (f.description !== undefined || f.amount !== undefined) Object.assign(f, { proforma_number: null, proforma_url: null, proforma_amount: null, proforma_at: null, proforma_sent_at: null });
+      Object.assign(f, await staleItemsAfterEdit(id, f)); // …and the catalog lines that no longer describe the order
       f.updated_at = new Date(); f.updated_by = actor;
       const r = await query(`UPDATE crm_orders SET ${Object.keys(f).map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, [...Object.values(f), id]);
       if (!r.affectedRows) throw new Error(`אין הזמנה #${id}`);

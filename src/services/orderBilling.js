@@ -49,7 +49,11 @@ export function invoiceParty(lead, billing) {
     email: billing.email || lead?.email,
     phone: billing.phone || lead?.phone,
     city: billing.city || lead?.city,
-    tax_id: billing.tax_id || lead?.tax_id,
+    // The order's own answer, also when it is "none": a customer who asked for the
+    // invoice under another name and left the ID empty must not get the sales card's
+    // ID (an old company's ח.פ. on a private person's invoice). Only a snapshot from
+    // before the field existed falls back to the card.
+    tax_id: Object.hasOwn(billing, 'tax_id') ? (billing.tax_id || null) : lead?.tax_id,
     address: addressLine(billing),
   };
 }

@@ -93,6 +93,20 @@ export async function createOrder({ leadId, description, amount, notes = null, i
   return { id: r.insertId, lead_id: lead.id, lead_name: lead.name, description: desc, amount: amt };
 }
 
+// An order's description or amount was edited: do its catalog lines still describe it?
+// They are what the invoice lists (cardcom.js productsFor) whenever they add up to the
+// amount — so after a real change of wording or price they must go, or the invoice
+// would list the ORIGINAL products under the new description. Returns the extra
+// fields for the UPDATE ({ items: null } or {}). f = the cleaned edit.
+export async function staleItemsAfterEdit(orderId, f) {
+  if (f.description === undefined && f.amount === undefined) return {};
+  const [cur] = await query('SELECT description, amount, items FROM crm_orders WHERE id = ?', [Number(orderId)]);
+  if (!cur || !cur.items) return {};
+  const reworded = f.description !== undefined && String(f.description) !== String(cur.description || '');
+  const repriced = f.amount !== undefined && Math.abs(Number(f.amount) - Number(cur.amount)) >= 0.005;
+  return reworded || repriced ? { items: null } : {};
+}
+
 // `doc` = the invoice Cardcom issued for this payment ({doc_type, doc_number, doc_url}) or null.
 export async function addPayment({ orderId, amount, method = 'cash', paidOn, note = null, doc = null, actor = null }) {
   const amt = Number(amount);

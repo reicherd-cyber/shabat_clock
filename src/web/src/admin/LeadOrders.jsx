@@ -432,7 +432,7 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
             {editOrder.proforma && (
               <p className="text-xs rounded-[10px] bg-[#FEF4D6] text-[#92400E] px-3 py-2">להזמנה הופק חשבון עסקה {editOrder.proforma}. שינוי בתיאור או בסכום יסיר אותו מההזמנה (הוא נשאר ב{docs.name}) — אפשר להפיק חדש אחרי השמירה.</p>
             )}
-            <p className="text-xs text-muted">חשבונית שכבר הופקה לא משתנה. שינוי הסכום לא מעדכן את פירוט הפריטים שנבחרו מהקטלוג.</p>
+            <p className="text-xs text-muted">חשבונית שכבר הופקה לא משתנה. שינוי בתיאור או בסכום מסיר מההזמנה את פירוט הפריטים מהקטלוג — ההזמנה והחשבונית הבאה יציגו את התיאור והסכום החדשים.</p>
             <ErrorNote error={error} />
             <div className="flex gap-2">
               <Button disabled={busy || editOrder.description.trim().length < 2 || !String(editOrder.amount).trim() || !(Number(editOrder.amount) > 0)}
