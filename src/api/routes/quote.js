@@ -72,7 +72,10 @@ quoteRouter.post('/quote/:token/approve', approveLimiter, async (req, res, next)
     if (!TOKEN.test(String(req.params.token || ''))) throw errors.notFound();
     const q = await quoteWithLead('q.token = ?', req.params.token);
     if (!q) throw errors.notFound();
-    const r = await approveQuote({ id: q.id, by: 'customer', actor: 'customer' });
+    // `amount` = the price the customer's page showed when they pressed approve.
+    const seen = req.body?.amount === undefined || req.body?.amount === null ? undefined : Number(req.body.amount);
+    if (seen !== undefined && !Number.isFinite(seen)) throw errors.validation('amount');
+    const r = await approveQuote({ id: q.id, by: 'customer', actor: 'customer', seenAmount: seen });
     if (!r.already) {
       await logAction({ type: 'system', id: null }, 'crm_quote_approve', 'crm_quote', q.id, { after: { by: 'customer', order_id: r.order_id, amount: q.amount } });
       // The office hears at once: an approved quote is an order waiting to be settled.

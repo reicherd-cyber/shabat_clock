@@ -42,7 +42,7 @@ export default function Quote() {
   const approve = async () => {
     setBusy(true); setError(null);
     try {
-      setData(await publicApi.post(`/quote/${token}/approve`, {}));
+      setData(await publicApi.post(`/quote/${token}/approve`, { amount: data.amount })); // the price on screen — a quote edited since is refused
       setJustApproved(true); setConfirm(false);
     } catch (e) {
       setError(e);

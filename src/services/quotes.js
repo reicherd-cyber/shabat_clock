@@ -47,6 +47,9 @@ export function cleanValidUntil(v, today = todayIL()) {
   return s;
 }
 
+// One change at a time per quote: an edit and an approval must not interleave.
+export const quoteLock = (id) => `crm_quote_${Number(id)}`;
+
 const COLS = `q.id, q.lead_id, q.description, q.items, q.amount, q.notes, DATE_FORMAT(q.valid_until, '%Y-%m-%d') AS valid_until,
               q.status, q.token, q.sent_at, q.approved_at, q.approved_by, q.order_id, q.created_at`;
 const shape = (q) => ({ ...q, amount: Number(q.amount), state: quoteState(q) });
@@ -89,22 +92,45 @@ export async function quoteWithLead(where, value) {
 // or the admin's stamp. One at a time per quote — two presses (the customer and the
 // office, two tabs) must not write two orders: the second finds it approved and gets
 // the order the first one wrote ({ already: true }).
-export async function approveQuote({ id, by, actor = null }) {
-  const r = await withNamedLock(`crm_quote_${Number(id)}`, 10, async () => {
+// `seenAmount` = the price on the screen of whoever pressed: the office may have
+// edited the quote since that page was loaded, and nobody approves a price they did
+// not see — a different price is refused and the page reloads.
+// The quote is CLAIMED (status → approved) before the order is written and the order
+// is attached after: a failure in between can leave an approved quote with no order
+// (refused below, the office sorts it out) but never two orders for one quote.
+export async function approveQuote({ id, by, actor = null, seenAmount = undefined }) {
+  const r = await withNamedLock(quoteLock(id), 10, async () => {
     const q = await quoteWithLead('q.id = ?', Number(id));
     if (!q) throw errors.notFound();
     if (q.state === 'approved' && q.order_id) return { quote: q, order_id: q.order_id, already: true };
+    if (q.state === 'approved') throw errors.validation('הצעת המחיר כבר אושרה, אך ההזמנה לא נפתחה — פנו אלינו ונשלים זאת');
+    if (seenAmount !== undefined && seenAmount !== null && Math.abs(round2(seenAmount) - round2(q.amount)) >= 0.005) {
+      throw errors.validation('הצעת המחיר עודכנה מאז שנפתח הדף — בדקו את ההצעה המעודכנת ואשרו שוב', { amount: 'changed' });
+    }
     if (q.state === 'cancelled') throw errors.validation('הצעת המחיר בוטלה');
     if (q.state === 'expired') throw errors.validation('תוקף הצעת המחיר פג — פנו אלינו לקבלת הצעה מעודכנת');
     let items = null;
     try { items = q.items ? JSON.parse(q.items) : null; } catch { items = null; }
-    const order = await createOrder({
-      leadId: q.lead_id, description: q.description, amount: q.amount, items: Array.isArray(items) ? items : null,
-      notes: [q.notes, `לפי הצעת מחיר ${q.id}`].filter(Boolean).join(' · ').slice(0, 255), actor,
-    });
-    await query(
-      "UPDATE crm_quotes SET status = 'approved', approved_at = UTC_TIMESTAMP(), approved_by = ?, order_id = ?, updated_at = UTC_TIMESTAMP(), updated_by = ? WHERE id = ?",
-      [String(by || 'customer').slice(0, 32), order.id, actor, q.id]);
+    const claim = await query(
+      "UPDATE crm_quotes SET status = 'approved', approved_at = UTC_TIMESTAMP(), approved_by = ?, updated_at = UTC_TIMESTAMP(), updated_by = ? WHERE id = ? AND status = 'open'",
+      [String(by || 'customer').slice(0, 32), actor, q.id]);
+    if (!claim.affectedRows) throw errors.validation('הצעת המחיר השתנתה — רעננו את הדף');
+    let order;
+    try {
+      order = await createOrder({
+        leadId: q.lead_id, description: q.description, amount: q.amount, items: Array.isArray(items) ? items : null,
+        notes: [q.notes, `לפי הצעת מחיר ${q.id}`].filter(Boolean).join(' · ').slice(0, 255), actor,
+      });
+    } catch (e) {
+      // No order was written: the quote goes back to open, to be approved again.
+      await query("UPDATE crm_quotes SET status = 'open', approved_at = NULL, approved_by = NULL WHERE id = ? AND status = 'approved' AND order_id IS NULL", [q.id]).catch(() => {});
+      throw e;
+    }
+    try {
+      await query('UPDATE crm_quotes SET order_id = ? WHERE id = ?', [order.id, q.id]);
+    } catch (e) {
+      console.error(`[quotes] order ${order.id} written for quote ${q.id} but not attached: ${e.message}`);
+    }
     return { quote: q, order_id: order.id, already: false };
   });
   if (!r.locked) throw errors.validation('הצעת המחיר מטופלת כרגע — נסו שוב בעוד רגע');

@@ -22,7 +22,7 @@ const cleanLanIp = (transport, ip) => {
 import { createUser, getUser, setPin, bcryptHash, setUserEmailAdmin } from '../../services/users.js';
 import { createOrder, addPayment, leadForUser } from '../../services/crm.js';
 import { buildCatalog, priceOrder } from '../../services/catalog.js';
-import { createQuote, listQuotes, quoteWithLead, approveQuote, cleanValidUntil } from '../../services/quotes.js';
+import { createQuote, listQuotes, quoteWithLead, approveQuote, cleanValidUntil, quoteLock } from '../../services/quotes.js';
 import { cardcomStatus, ensurePayToken, proformaCurrent, orderWithLead } from '../../services/cardcom.js';
 import { createManualDocument, createProformaDocument, docsStatus, docMethods, docsProviderName } from '../../services/invoicing.js';
 import { contactCard } from '../../services/contactCard.js';
@@ -2175,7 +2175,7 @@ adminRouter.post('/crm/payments/:id/invoice', requireWrite, async (req, res, nex
     if (!p) throw errors.notFound();
     const stuck = p.doc_type === 'issuing' && !p.doc_number;
     if (p.doc_number || (p.doc_type && !stuck)) throw errors.validation('לתשלום הזה כבר הופקה חשבונית');
-    if (stuck && req.body?.retry !== true) throw errors.validation('הפקה קודמת לא הושלמה — בדקו בקארדקום שאין חשבונית לפני הפקה חוזרת');
+    if (stuck && req.body?.retry !== true) throw errors.validation(`הפקה קודמת לא הושלמה — בדקו ב${docsProviderName()} שאין חשבונית לפני הפקה חוזרת`);
     if (!docMethods()[p.method]) throw errors.validation(`חשבונית מופקת כאן רק ל: ${Object.values(docMethods()).join(', ')}`);
     if (!stuck) {
       const claim = await query("UPDATE crm_payments SET doc_type = 'issuing' WHERE id = ? AND doc_type IS NULL AND doc_number IS NULL", [id]);
@@ -2372,12 +2372,10 @@ adminRouter.post('/crm/leads/:id/quotes', requireWrite, async (req, res, next) =
 adminRouter.patch('/crm/quotes/:id', requireWrite, async (req, res, next) => {
   try {
     const id = Number(req.params.id);
-    const q = await quoteWithLead('q.id = ?', id);
-    if (!q) throw errors.notFound();
-    if (q.status === 'approved') throw errors.validation('הצעת המחיר כבר אושרה והפכה להזמנה — עורכים את ההזמנה');
     const f = {};
     if (req.body?.description !== undefined) {
-      f.description = String(req.body.description).trim().slice(0, 255);
+      if (typeof req.body.description !== 'string') throw errors.validation('חסר תיאור', { description: 'required' });
+      f.description = req.body.description.trim().slice(0, 255);
       if (f.description.length < 2) throw errors.validation('חסר תיאור', { description: 'required' });
     }
     if (req.body?.amount !== undefined) {
@@ -2392,14 +2390,22 @@ adminRouter.patch('/crm/quotes/:id', requireWrite, async (req, res, next) => {
       f.status = req.body.status;
     }
     if (!Object.keys(f).length) throw errors.validation('nothing to update');
+    const changed = { ...f }; // what the log records: the cleaned fields, not the raw request
     f.updated_at = new Date();
     f.updated_by = adminActor(req);
-    const r = await query(
-      `UPDATE crm_quotes SET ${Object.keys(f).map((k) => `${k} = ?`).join(', ')} WHERE id = ? AND status <> 'approved'`,
-      [...Object.values(f), id],
-    );
-    if (!r.affectedRows) throw errors.validation('הצעת המחיר אושרה בינתיים — רעננו את הדף');
-    audit(req, 'crm_quote_update', 'crm_quote', id, { after: req.body });
+    // Under the quote's own lock: an edit must not land in the middle of an approval.
+    const r = await withNamedLock(quoteLock(id), 10, async () => {
+      const q = await quoteWithLead('q.id = ?', id);
+      if (!q) throw errors.notFound();
+      if (q.status === 'approved') throw errors.validation('הצעת המחיר כבר אושרה והפכה להזמנה — עורכים את ההזמנה');
+      return query(
+        `UPDATE crm_quotes SET ${Object.keys(f).map((k) => `${k} = ?`).join(', ')} WHERE id = ? AND status <> 'approved'`,
+        [...Object.values(f), id],
+      );
+    });
+    if (!r.locked) throw errors.validation('הצעת המחיר מטופלת כרגע — נסו שוב בעוד רגע');
+    if (!r.value.affectedRows) throw errors.validation('הצעת המחיר אושרה בינתיים — רעננו את הדף');
+    audit(req, 'crm_quote_update', 'crm_quote', id, { after: changed });
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
@@ -2408,7 +2414,8 @@ adminRouter.patch('/crm/quotes/:id', requireWrite, async (req, res, next) => {
 adminRouter.post('/crm/quotes/:id/approve', requireWrite, async (req, res, next) => {
   try {
     const id = Number(req.params.id);
-    const r = await approveQuote({ id, by: adminActor(req), actor: adminActor(req) });
+    const seen = Number(req.body?.amount);
+    const r = await approveQuote({ id, by: adminActor(req), actor: adminActor(req), seenAmount: Number.isFinite(seen) && req.body?.amount !== undefined && req.body?.amount !== null ? seen : undefined });
     if (!r.already) audit(req, 'crm_quote_approve', 'crm_quote', id, { after: { order_id: r.order_id, amount: r.quote.amount } });
     res.status(r.already ? 200 : 201).json({ order_id: r.order_id, already: r.already });
   } catch (e) { next(e); }

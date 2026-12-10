@@ -500,7 +500,7 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
             <ErrorNote error={error} />
             <div className="flex gap-2">
               <Button disabled={busy} onClick={() => run(async () => {
-                if (quoteAct.type === 'approve') await adminApi.post(`/crm/quotes/${quoteAct.q.id}/approve`, {});
+                if (quoteAct.type === 'approve') await adminApi.post(`/crm/quotes/${quoteAct.q.id}/approve`, { amount: Number(quoteAct.q.amount) });
                 else await adminApi.patch(`/crm/quotes/${quoteAct.q.id}`, { status: 'cancelled' });
                 setQuoteAct(null);
                 await changed();
