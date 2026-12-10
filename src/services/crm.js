@@ -77,7 +77,9 @@ async function leadForUserLocked(userId, actor = null) {
 // items = the priced catalog lines (services/catalog.js priceOrder), or null for a free-text order.
 // payPref = how a customer who ordered from their own panel asked to pay ('card' | 'rep'); null for an admin's order.
 // billing = the customer's own invoice / contact / address details (services/orderBilling.js), or null.
-export async function createOrder({ leadId, description, amount, notes = null, items = null, payPref = null, billing = null, actor = null }) {
+// quoteId = the price quote this order is opened from (crm_orders.quote_id is UNIQUE: a
+// second order for the same quote is refused by the database), or null.
+export async function createOrder({ leadId, description, amount, notes = null, items = null, payPref = null, billing = null, actor = null, quoteId = null }) {
   const desc = String(description || '').trim();
   const amt = Number(amount);
   if (!desc) throw errors.validation('description required', { description: 'required' });
@@ -85,8 +87,8 @@ export async function createOrder({ leadId, description, amount, notes = null, i
   const [lead] = await query('SELECT id, name FROM crm_leads WHERE id = ? AND deleted_at IS NULL', [Number(leadId)]);
   if (!lead) throw errors.notFound();
   const r = await query(
-    'INSERT INTO crm_orders (lead_id, description, amount, notes, items, pay_pref, billing, created_by) VALUES (?,?,?,?,?,?,?,?)',
-    [lead.id, desc.slice(0, 255), amt, notes || null, items?.length ? JSON.stringify(items) : null, ['card', 'rep'].includes(payPref) ? payPref : null, billing ? JSON.stringify(billing) : null, actor],
+    'INSERT INTO crm_orders (lead_id, description, amount, notes, items, pay_pref, billing, created_by, quote_id) VALUES (?,?,?,?,?,?,?,?,?)',
+    [lead.id, desc.slice(0, 255), amt, notes || null, items?.length ? JSON.stringify(items) : null, ['card', 'rep'].includes(payPref) ? payPref : null, billing ? JSON.stringify(billing) : null, actor, quoteId ? Number(quoteId) : null],
   );
   // An order makes the lead a customer — the pipeline moves by itself.
   await query("UPDATE crm_leads SET status = 'customer', updated_by = ? WHERE id = ? AND status <> 'customer'", [actor, lead.id]);

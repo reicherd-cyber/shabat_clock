@@ -174,13 +174,15 @@ export default function Quote() {
                     {preview ? 'תצוגה מקדימה — ההצעה טרם נשלחה ללקוח, ואי אפשר לאשר אותה מכאן.' : `לאישור ההצעה צרו קשר עם זימנא: ${b.phone}.`}
                   </p>
                 )}
-                {open && data.sent && !confirm && (
+                {/* the office looking at a sent quote: a look, never an approval in the customer's name */}
+                {open && data.sent && preview && <p className="rounded-xl bg-surface2 text-muted px-4 py-3 text-center">תצוגה מקדימה — כך הלקוח רואה את ההצעה. הפיכה להזמנה נעשית מכרטיס הלקוח.</p>}
+                {open && data.sent && !preview && !confirm && (
                   <button onClick={() => { setError(null); setConfirm(true); }}
                     className="inline-flex items-center gap-2 rounded-full border-2 border-[#3F6E8C] text-[#2F5D7A] px-6 h-12 text-[18px] cursor-pointer hover:bg-[#F1F6F9]">
                     <MousePointerClick size={22} />לאישור ההצעה לחץ כאן
                   </button>
                 )}
-                {open && data.sent && confirm && (
+                {open && data.sent && !preview && confirm && (
                   <div className="w-full max-w-md rounded-xl border border-line px-4 py-3 space-y-3">
                     <p>לאשר את ההצעה? תיפתח הזמנה על סך <b dir="ltr">{ils(data.amount)}</b> כולל מע״מ. בשלב הזה לא מתבצע חיוב.</p>
                     <div className="flex gap-2">

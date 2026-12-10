@@ -106,12 +106,11 @@ export async function quoteWithLead(where, value) {
 
 // The note every order opened from a quote ends with — how such an order is found again.
 const quoteMark = (id) => `לפי הצעת מחיר ${Number(id)}`;
-// The id of the order written for this quote (by its mark), or null.
+// The id of the order written for this quote, or null — by the order's own link to
+// the quote (crm_orders.quote_id, migration 114; unique, and nothing the office edits).
+// A removed order still counts: its quote was used.
 async function orderOfQuote(q) {
-  const mark = quoteMark(q.id);
-  const [o] = await query(
-    'SELECT id FROM crm_orders WHERE lead_id = ? AND deleted_at IS NULL AND (notes = ? OR notes LIKE ?) ORDER BY id DESC LIMIT 1',
-    [q.lead_id, mark, `% · ${mark}`]);
+  const [o] = await query('SELECT id FROM crm_orders WHERE quote_id = ? LIMIT 1', [q.id]);
   return o ? o.id : null;
 }
 
@@ -145,7 +144,15 @@ export async function approveQuote({ id, by, actor = null, seenVersion }) {
       }
       // No order anywhere. The customer cannot fix that; the office can: its approve
       // (the order card's "פתח הזמנה") writes the order now — the claim is already held.
-      if (by === 'customer') throw errors.validation('הצעת המחיר כבר אושרה, אך ההזמנה לא נפתחה — פנו אלינו ונשלים זאת');
+      if (by === 'customer') {
+        // The customer is told to call — the office must hear it too, not wait for the call.
+        console.error(`[quotes] quote ${q.id} is approved with no order — the customer pressed approve again`);
+        import('../monitor/health.js')
+          .then((m) => m.alertAdmins(`quote_stuck:${q.id}`, `הצעת מחיר ${q.id} אושרה אך ההזמנה לא נפתחה — ${q.lead_name}`,
+            `${q.lead_name} אישר/ה את הצעת מחיר ${q.id} (${q.description} — ₪${q.amount}), אבל ההזמנה לא נפתחה בגלל תקלה.\nיש לפתוח את כרטיס הלקוח וללחוץ על ״פתח הזמנה״ בהצעת המחיר.`))
+          .catch(() => {});
+        throw errors.validation('הצעת המחיר כבר אושרה, אך ההזמנה לא נפתחה — פנו אלינו ונשלים זאת');
+      }
       claimed = true;
     }
     // The public page approves only a quote the office has sent: opening the link to
@@ -182,7 +189,7 @@ export async function approveQuote({ id, by, actor = null, seenVersion }) {
     try {
       order = await createOrder({
         leadId: q.lead_id, description: q.description, amount: q.amount, items: orderItems,
-        notes: [q.notes ? String(q.notes).slice(0, 255 - mark.length - 3) : null, mark].filter(Boolean).join(' · '), actor,
+        notes: [q.notes ? String(q.notes).slice(0, 255 - mark.length - 3) : null, mark].filter(Boolean).join(' · '), actor, quoteId: q.id,
       });
     } catch (e) {
       // createOrder can fail AFTER its order row was written (its follow-up update of the
@@ -200,8 +207,10 @@ export async function approveQuote({ id, by, actor = null, seenVersion }) {
         await query('UPDATE crm_quotes SET order_id = ? WHERE id = ?', [written, q.id]).catch((err) => console.error(`[quotes] order ${written} of quote ${q.id} not attached: ${err.message}`));
         return { quote: q, order_id: written, already: false };
       }
-      // No order was written: the quote goes back to open, to be approved again.
-      await query("UPDATE crm_quotes SET status = 'open', approved_at = NULL, approved_by = NULL WHERE id = ? AND status = 'approved' AND order_id IS NULL", [q.id]).catch(() => {});
+      // No order was written: the quote goes back to open, to be approved again — but
+      // not when this was the office completing an approval that had broken off: the
+      // record that it WAS approved (by whom, when) stays, and the office tries again.
+      if (!claimed) await query("UPDATE crm_quotes SET status = 'open', approved_at = NULL, approved_by = NULL WHERE id = ? AND status = 'approved' AND order_id IS NULL", [q.id]).catch(() => {});
       throw e;
     }
     try {

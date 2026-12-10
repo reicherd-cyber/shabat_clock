@@ -81,7 +81,8 @@ quoteRouter.post('/quote/:token/approve', approveLimiter, async (req, res, next)
     const q = await quoteWithLead('q.token = ?', req.params.token);
     if (!q) throw errors.notFound();
     // `version` = the stamp of the quote as the customer's page showed it when they pressed approve.
-    const r = await approveQuote({ id: q.id, by: 'customer', actor: 'customer', seenVersion: req.body?.version });
+    // The stamp on the order: the customer's own account when the sales card has one, as on an order they place themselves.
+    const r = await approveQuote({ id: q.id, by: 'customer', actor: q.lead_user_id ? `user:${q.lead_user_id}` : 'system', seenVersion: req.body?.version });
     if (!r.already) {
       if (r.recovered) console.warn(`[quotes] quote ${q.id}: an approval that had broken off was completed (order ${r.order_id})`);
       await logAction({ type: 'system', id: null }, 'crm_quote_approve', 'crm_quote', q.id, { after: { by: 'customer', order_id: r.order_id, amount: q.amount } });
