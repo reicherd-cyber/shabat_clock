@@ -33,6 +33,8 @@ import { interpretCommand } from './nlu.js';
 import { runNluActions } from './nluExec.js';
 import { adminByPhone, assertAdminLive, todayStr } from './adminAssistant.js';
 import { isLockedDown } from '../monitor/guardian.js';
+import { PERSONAL_TOOLS, PERSONAL_READS, PERSONAL_DRY_IDS, PERSONAL_RULES, PERSONAL_HELP, isPersonalTool, preparePersonal, runPersonal, describePersonalProposal, describePersonalResult, personalContext, webSearchTool } from './secretaryPersonal.js';
+import { OFFICE_TOOLS, OFFICE_READS, OFFICE_DRY_IDS, OFFICE_RULES, OFFICE_HELP, isOfficeTool, prepareOffice, runOffice, describeOfficeProposal, describeOfficeResult } from './secretaryOffice.js';
 
 const LOCKED_MSG = '🔒 ממשק הניהול נעול על ידי שומר המערכת. ראו את המייל ששלח למנהלי-העל, או שחררו מהשרת (node scripts/guardian.mjs unlock).';
 
@@ -82,7 +84,7 @@ export function freeIvrDigits(taken, n) {
 // from the proposal it points at. Pure.
 export function describeProposal(name, input, lookup = {}, proposals = []) {
   const i = input || {};
-  const leadName = (id) => (id < 0 ? proposals[-id - 1]?.input?.name : lookup.leads?.[id]) || `#${id}`;
+  const leadName = (id) => (id < 0 ? (proposals[-id - 1]?.input?.name || proposals[-id - 1]?.input?._t) : lookup.leads?.[id]) || `#${id}`;
   const orderName = (id) => (id < 0 ? proposals[-id - 1]?.input?.description : lookup.orders?.[id]) || `#${id}`;
   const userName = (id) => (id < 0 ? proposals[-id - 1]?.input?.full_name : lookup.users?.[id]) || `#${id}`;
   switch (name) {
@@ -100,7 +102,7 @@ export function describeProposal(name, input, lookup = {}, proposals = []) {
     case 'my_devices_command': return `פקודה למכשירים שלך: ${i.text}`;
     case 'create_customer': return `חשבון לקוח חדש במערכת: ${i.full_name}${i.phone ? `, ${i.phone}` : ''}${i.email ? `, ${i.email}` : ''}`;
     case 'add_device': return `שיוך מכשיר ${prettyMac(i.mac)} ללקוח ${userName(i.user_id)}${i.name ? ` בשם "${i.name}"` : ''}${i.relay_count ? `, ${i.relay_count} ערוצים` : ''}${Array.isArray(i.channel_names) && i.channel_names.length ? ` (${i.channel_names.join(', ')})` : ''}`;
-    default: return `${name} ${JSON.stringify(i)}`;
+    default: return describeOfficeProposal(name, i, proposals) ?? describePersonalProposal(name, i) ?? `${name} ${JSON.stringify(i)}`;
   }
 }
 
@@ -117,11 +119,11 @@ export function describeResult(name, input, out) {
     case 'my_devices_command': return o.ok ? `✅ ${(o.done || []).join(', ')}${o.unacked ? ' — המכשיר לא אישר' : ''}` : `⚠️ ${o.clarification || 'הפקודה לא הובנה'}`;
     case 'create_customer': return `✅ נפתח חשבון לקוח #${o.user_id}: ${o.full_name || i.full_name}${o.phone ? `, ${o.phone}` : ''}`;
     case 'add_device': return `✅ מכשיר #${o.device_id} (${prettyMac(i.mac)}) שויך ל${o.customer || `לקוח #${i.user_id}`}: ${o.channels} ערוצים, קודי טלפון ${(o.ivr_codes || []).join(', ')}${o.waiting ? ' — המכשיר עוד לא מחובר; ייכנס לפעולה כשיתחבר' : ''}`;
-    default: return `✅ ${describeProposal(name, i)}`;
+    default: return describeOfficeResult(name, i, o) ?? describePersonalResult(name, i, o) ?? `✅ ${describeProposal(name, i)}`;
   }
 }
 
-const MAX_TOOL_ROUNDS = 8;
+const MAX_TOOL_ROUNDS = 10;
 const HISTORY_HOURS = 6;
 const HISTORY_MAX = 30;
 const RESULT_MAX_CHARS = 7000;
@@ -223,6 +225,10 @@ export const TOOLS = [
     input_schema: { type: 'object', properties: { user_id: I('מזהה חשבון הלקוח (users.id) — מ-find_contacts, או המזהה השלילי של create_customer מאותה הודעה'), mac: S('כתובת ה-MAC כפי שנאמרה'), name: S('שם למכשיר (אופציונלי)'), relay_count: I('מספר הערוצים 1-4 — רק למכשיר שאינו במלאי'), channel_names: { type: 'array', items: { type: 'string' }, description: 'שמות לערוצים לפי הסדר (אופציונלי), למשל ["דוד","פלטה"]' } }, required: ['user_id', 'mac'] } },
   { name: 'my_devices_command', description: 'פקודה למכשירים של המנהל עצמו (חשבון הלקוח שלו), כמו "כבה את הדוד" או "הדלק את הפלטה בשש" (גם היא דורשת אישור).',
     input_schema: { type: 'object', properties: { text: S('הפקודה במילים, כפי שנאמרה') }, required: ['text'] } },
+  // The rest of the office (services/secretaryOffice.js): customers, devices, quotes, messages, settings, logs.
+  ...OFFICE_TOOLS,
+  // Beyond the office (services/secretaryPersonal.js): the admin's mailbox, notes, timed reminders.
+  ...PERSONAL_TOOLS,
 ];
 
 // ── the tools' bodies ────────────────────────────────────────────────
@@ -230,7 +236,7 @@ const ISO = /^\d{4}-\d{2}-\d{2}$/;
 const dateOr = (d, fallback) => (ISO.test(String(d || '')) ? d : fallback);
 const need = (v, what) => { if (!Number.isInteger(Number(v)) || Number(v) <= 0) throw new Error(`${what} חסר או לא תקין`); return Number(v); };
 
-const READ_TOOLS = new Set(['find_contacts', 'lead_details', 'list_open_orders', 'finance_summary', 'list_tasks', 'list_support', 'customer_details', 'system_status']);
+const READ_TOOLS = new Set(['find_contacts', 'lead_details', 'list_open_orders', 'finance_summary', 'list_tasks', 'list_support', 'customer_details', 'system_status', ...OFFICE_READS, ...PERSONAL_READS]);
 
 // A read runs at once. A write is recorded as a proposal and answered with
 // a placeholder id; it runs only in executeProposals(), on the admin's yes.
@@ -238,7 +244,10 @@ async function runTool(name, input, ctx) {
   if (READ_TOOLS.has(name)) return runRead(name, input, ctx);
   const key = `${name}:${JSON.stringify(input)}`;
   let idx = ctx.proposals.findIndex((p) => p.key === key);
-  if (idx < 0) idx = ctx.proposals.push({ key, name, input }) - 1;
+  // An office write is checked against the database first (prepareOffice): the
+  // target must exist, and what the read-back needs is attached by the server.
+  // A refusal throws — nothing is recorded and the model hears why.
+  if (idx < 0) idx = ctx.proposals.push({ key, name, input: isOfficeTool(name) ? await prepareOffice(name, input, ctx) : isPersonalTool(name) ? await preparePersonal(name, input, ctx) : input }) - 1;
   return {
     not_done: true, recorded_for_confirmation: true,
     ...(DRY_IDS[name] ? { [DRY_IDS[name]]: PLACEHOLDER(idx) } : {}),
@@ -246,7 +255,7 @@ async function runTool(name, input, ctx) {
   };
 }
 
-const DRY_IDS = { create_customer: 'user_id', add_device: 'device_id', create_lead: 'lead_id', create_order: 'order_id', add_payment: 'payment_id', add_finance_entry: 'entry_id', create_task: 'task_id', reply_to_ticket: 'reply_id' };
+const DRY_IDS = { create_customer: 'user_id', add_device: 'device_id', create_lead: 'lead_id', create_order: 'order_id', add_payment: 'payment_id', add_finance_entry: 'entry_id', create_task: 'task_id', reply_to_ticket: 'reply_id', ...OFFICE_DRY_IDS, ...PERSONAL_DRY_IDS };
 async function runWrite(name, input, ctx) {
   // The model sees exactly what production would return — no probe marker.
   if (ctx.dryRun) return { ok: true, ...(DRY_IDS[name] ? { [DRY_IDS[name]]: 999 } : {}), ...input };
@@ -257,6 +266,8 @@ async function runWrite(name, input, ctx) {
 async function runRead(name, input, ctx) {
   const { admin, actor, who, source } = ctx;
   const via = { via: source, secretary: true };
+  if (isOfficeTool(name)) return runOffice(name, input, ctx);
+  if (isPersonalTool(name)) return runPersonal(name, input, ctx);
   switch (name) {
     case 'find_contacts': {
       const q = String(input.q || '').trim();
@@ -315,11 +326,13 @@ async function runRead(name, input, ctx) {
     }
     case 'customer_details': {
       const id = need(input.user_id, 'user_id');
-      const [u] = await query('SELECT id, full_name, status, language, notes, created_at FROM users WHERE id = ?', [id]);
+      const [u] = await query('SELECT id, full_name, status, email, language, notes, created_at FROM users WHERE id = ?', [id]);
       if (!u) throw new Error(`אין לקוח #${id}`);
       u.phones = await query('SELECT phone, label, is_primary FROM user_phones WHERE user_id = ? AND deleted_at IS NULL', [id]);
-      u.devices = await query("SELECT id, name, is_online, is_enabled, last_seen_at, sync_status FROM devices WHERE user_id = ? AND device_type <> 'demo'", [id]);
-      u.relays = await query('SELECT r.id, r.name, r.current_state, r.device_id FROM relays r WHERE r.user_id = ? AND r.is_enabled = TRUE AND r.deleted_at IS NULL ORDER BY r.ivr_digit, r.sort_order', [id]);
+      u.devices = await query("SELECT id, name, device_uid AS mac, relay_count, is_online, is_enabled, last_seen_at, sync_status FROM devices WHERE user_id = ? AND device_type <> 'demo'", [id]);
+      u.relays = await query('SELECT r.id, r.name, r.ivr_digit, r.current_state, r.device_id FROM relays r WHERE r.user_id = ? AND r.is_enabled = TRUE AND r.deleted_at IS NULL ORDER BY r.ivr_digit, r.sort_order', [id]);
+      const [sc] = await query('SELECT COUNT(*) AS n, COALESCE(SUM(is_enabled), 0) AS enabled FROM schedules WHERE user_id = ? AND deleted_at IS NULL', [id]);
+      u.schedules = { total: Number(sc.n), enabled: Number(sc.enabled) };
       return u;
     }
     case 'system_status': {
@@ -508,7 +521,7 @@ async function runRead(name, input, ctx) {
 // ── the model ─────────────────────────────────────────────────────────
 export const RULES = `את/ה המזכיר/ה של משרד זימנא (שעון שבת חכם: בקרים לדוד, פלטה ותאורה עם תזמונים לשבת, מכירה והתקנה ללקוחות בישראל). מנהל-העל כותב לך בוואטסאפ כמו למזכירה אנושית — בעברית חופשית, לפעמים הודעה קולית שתומללה (עם שגיאות תמלול), לפעמים חצי משפט שממשיך את ההודעה הקודמת.
 
-התפקיד: להבין מה המנהל רוצה ולבצע, בעזרת הכלים — ליד חדש, הזמנה, תשלום, הכנסה/הוצאה, משימה/תזכורת, תשובה לפנייה, פתיחת חשבון לקוח חדש במערכת, שיוך מכשיר ללקוח לפי MAC, בירור על לקוח או על המערכת. יש לך גישה מלאה; כל פעולה נרשמת על שם המנהל.
+התפקיד: להבין מה המנהל רוצה ולבצע, בעזרת הכלים — ליד חדש, הזמנה, תשלום, הכנסה/הוצאה, משימה/תזכורת, תשובה לפנייה, פתיחת חשבון לקוח חדש במערכת, שיוך מכשיר ללקוח לפי MAC, בירור על לקוח או על המערכת, וכל שאר מה שמנהל-על עושה בפאנל (סעיפים 12–18). יש לך גישה מלאה; כל פעולה נרשמת על שם המנהל.
 
 איך לפעול:
 1. שום פעולה לא מתבצעת בלי אישור של המנהל, והאישור נעשה על ידי המערכת, לא על ידך: בקשה ברורה — לקרוא לכלי הכתיבה עם כל הפרטים (סכום, תאריך, קטגוריה וכו'). המערכת לא מבצעת אלא רושמת הצעה, מצרפת להודעה שלך את רשימת הפעולות בניסוח שלה ואת כפתורי האישור, ומבצעת בדיוק אותן כשהמנהל מאשר. לכן בתור כזה: אל תפרטו את הפעולות בטקסט ואל תכתבו "לאשר?" — רק משפט הקשר קצר (למשל: "משה כהן לא קיים — אפתח ליד חדש"), או כלום. פעולה שתלויה ברשומה שטרם נוצרה (הזמנה לליד חדש) — קראו גם לה, עם המזהה השלילי שהוחזר. אחרי שהמנהל אישר, המערכת מדווחת בעצמה; ההודעה הבאה שלו היא בקשה חדשה. "לא"/"בטל" להצעה — המערכת מטפלת. שאלות ובירורים (קריאה בלבד) — לענות מיד, בלי אישור.
@@ -523,7 +536,9 @@ export const RULES = `את/ה המזכיר/ה של משרד זימנא (שעון
 8. סגנון: עברית בלבד, קצרה וחמה, כמו הודעת וואטסאפ. בלי הקדמות ובלי לספר מה אתה עומד לבדוק — רק התוצאה. בלי "בשמחה", בלי להסביר מה אתה. דיווח: ✅ בתחילת שורת ביצוע, עם המזהה. שאלה: ❓ ושאלה אחת. אם משהו נכשל — להגיד מה ולמה, בלי מונחים טכניים. עיצוב וואטסאפ בלבד: *מודגש* בכוכבית אחת, בלי markdown (בלי **, בלי #, בלי טבלאות).
 9. לא להמציא נתונים — כל מספר שמדווח מגיע מכלי. על שאלות ידע כללי לענות בקצרה.
 10. פקודה למכשירים של המנהל עצמו ("כבה את הדוד", "הדלק פלטה בשש") — my_devices_command, גם היא אחרי אישור.
-11. את/ה לא שער הכניסה. אם את/ה עונה — מצב מנהל כבר פעיל ואומת על ידי המערכת. לעולם אל תבקש/י קוד, סיסמה או אימות, אל תודיע/י ש"מצב מנהל הופעל", ואל תסביר/י איך הכניסה עובדת — על שאלות כאלה ענה/י: "מצב מנהל כבר פעיל; לכניסה בטביעת אצבע כותבים לקוח ואז מנהל". קוד שהמנהל שלח בטעות — אל תחזור/י עליו.`;
+11. את/ה לא שער הכניסה. אם את/ה עונה — מצב מנהל כבר פעיל ואומת על ידי המערכת. לעולם אל תבקש/י קוד, סיסמה או אימות, אל תודיע/י ש"מצב מנהל הופעל", ואל תסביר/י איך הכניסה עובדת — על שאלות כאלה ענה/י: "מצב מנהל כבר פעיל; לכניסה בטביעת אצבע כותבים לקוח ואז מנהל". קוד שהמנהל שלח בטעות — אל תחזור/י עליו.
+${OFFICE_RULES}
+${PERSONAL_RULES}`;
 
 async function contextBlock(admin) {
   const p = localParts(new Date(), 'Asia/Jerusalem');
@@ -540,11 +555,15 @@ ${leads.map((l) => `${l.id} | ${l.name} | ${l.phone || ''} | ${l.city || ''} | $
 קטגוריות קיימות בספר ההכנסות וההוצאות: ${cats.map((c) => c.category).join(', ') || '(אין עדיין)'}`;
 }
 
+// A web search is billed per search, apart from the tokens ($10 per 1,000). Pure.
+export const WEB_SEARCH_USD = 0.01;
+export const webSearchCostUsd = (usage) => (Number(usage?.server_tool_use?.web_search_requests) || 0) * WEB_SEARCH_USD;
+
 export async function logUsage({ admin, source, text, model, usage }) {
   try {
     await query(
       "INSERT INTO nlu_usage (user_id, phone, source, kind, text, model, input_tokens, output_tokens, cost_usd) VALUES (NULL,?,?,'admin',?,?,?,?,?)",
-      [admin.phone ?? null, source, String(text).slice(0, 500), model, totalInputTokens(usage), usage.output_tokens, costUsd(model, usage)],
+      [admin.phone ?? null, source, String(text).slice(0, 500), model, totalInputTokens(usage), usage.output_tokens, costUsd(model, usage) + webSearchCostUsd(usage)],
     );
   } catch (e) { console.error('[secretary] usage log failed:', e.message); }
 }
@@ -577,8 +596,11 @@ export async function secretaryTurn({ admin, phone, userId = null, text, exclude
   const model = env.anthropic.model;
   const system = [
     { type: 'text', text: RULES, cache_control: { type: 'ephemeral' } },
-    { type: 'text', text: await contextBlock(admin) },
+    { type: 'text', text: `${await contextBlock(admin)}\n${await personalContext(admin)}` },
   ];
+  // Our own tools, plus the web search the model provider runs itself (no body here).
+  let tools = [...TOOLS, ...webSearchTool(model)];
+  let pauses = 0;
   const messages = [...(history ?? await loadHistory({ phone, excludeWaId })), { role: 'user', content: clean }];
   // The reply is the text of the LAST model response: what it writes before a
   // tool call ("אבדוק…") is narration, not an answer, and stays out of the chat.
@@ -586,14 +608,25 @@ export async function secretaryTurn({ admin, phone, userId = null, text, exclude
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
     let resp;
     try {
-      resp = await client.messages.create({ model, max_tokens: 1500, ...quickAnswerParams(model), system, tools: TOOLS, messages });
+      resp = await client.messages.create({ model, max_tokens: 1500, ...quickAnswerParams(model), system, tools, messages });
     } catch (e) {
       console.error('[secretary] model call failed:', e.message);
+      // The provider refused the request itself and the web search was part of it:
+      // the office must not go down with the search — once more with our own tools only.
+      if (e?.status === 400 && tools.length > TOOLS.length) { tools = TOOLS; round -= 1; continue; }
       return plain(replies.length ? replies.join('\n') : 'המזכירה לא זמינה כרגע, נסו שוב בעוד רגע');
     }
     logUsage({ admin: ctx.admin, source, text: clean, model, usage: resp.usage });
-    const texts = resp.content.filter((b) => b.type === 'text' && b.text.trim()).map((b) => b.text.trim());
+    // After a web search the answer arrives as several text blocks (one per cited
+    // passage) that read as ONE text: they are joined as written, and what was said
+    // before the last search result is narration.
+    const lastSearch = resp.content.map((b) => b.type).lastIndexOf('web_search_tool_result');
+    const texts = lastSearch >= 0
+      ? [resp.content.slice(lastSearch + 1).filter((b) => b.type === 'text').map((b) => b.text).join('').trim()].filter(Boolean)
+      : resp.content.filter((b) => b.type === 'text' && b.text.trim()).map((b) => b.text.trim());
     if (texts.length) replies = texts;
+    // The provider paused a long search turn: the same request with its answer so far resumes it.
+    if (resp.stop_reason === 'pause_turn' && pauses < 3) { pauses += 1; messages.push({ role: 'assistant', content: resp.content }); continue; }
     const calls = resp.content.filter((b) => b.type === 'tool_use');
     if (resp.stop_reason !== 'tool_use' || !calls.length) break;
     messages.push({ role: 'assistant', content: resp.content });
@@ -673,4 +706,6 @@ export const SECRETARY_HELP = `אני המזכירה של המשרד. כתבו �
 • מה פתוח? · סיכום החודש · מה המצב עם כהן? · פניות חדשות
 • תענה לפנייה 12: המכשיר יגיע מחר
 • לקוח חדש יוסי לוי 0521234567
-• תשייך ליוסי לוי מכשיר 80F3DAC7DEEC`;
+• תשייך ליוסי לוי מכשיר 80F3DAC7DEEC
+${OFFICE_HELP}
+${PERSONAL_HELP}`;

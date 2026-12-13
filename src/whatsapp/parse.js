@@ -110,4 +110,23 @@ export const looksLikeQuestion = (text) => {
 // has already expired. Inside a live confirmation the typed 1 / 2 still count
 // (confirmWord), because that branch runs first.
 export const isBareDigit = (t) => isIvrChoice(t);
+
+// A text longer than one WhatsApp message (4096 characters) → parts that each
+// fit, cut between lines; a single line longer than a part is cut inside. Nothing
+// is dropped: the parts joined back give the text. Pure.
+export function splitLong(text, max = 3500) {
+  const parts = [];
+  let cur = '';
+  for (const line of String(text ?? '').split('\n')) {
+    let rest = line;
+    while (rest.length > max) {
+      if (cur) { parts.push(cur); cur = ''; }
+      parts.push(rest.slice(0, max));
+      rest = rest.slice(max);
+    }
+    if (cur && cur.length + 1 + rest.length > max) { parts.push(cur); cur = rest; } else cur = cur ? `${cur}\n${rest}` : rest;
+  }
+  if (cur) parts.push(cur);
+  return parts;
+}
 export const strayConfirmWord = (text) => (text != null && !isBareDigit(text) ? confirmWord(text) : null);

@@ -9,7 +9,8 @@
 //   number               six-digit second factor (authenticator / emailed code,
 //                        services/adminSecondFactor.js) and lasts 30 minutes —
 //                        then every message goes to the office secretary
-//                        (services/secretary.js); "לקוח" is the ordinary customer
+//                        (services/secretary.js; the full superadmin tool set is
+//                        in services/secretaryOffice.js); "לקוח" is the ordinary customer
 //                        flow. A stolen phone alone does not open the office.
 //   registered number  → the customer's secretary (services/userSecretary.js)
 //   on the rollout list  INSIDE the numbered menu: 7 פקודה חופשית, the service
@@ -45,7 +46,7 @@ import { recordFailure } from '../services/authFailures.js';
 import { secretaryTurn, executeProposals, isConfirmation, SECRETARY_HELP, logUsage as logSecretaryUsage } from '../services/secretary.js';
 import { userSecretaryTurn } from '../services/userSecretary.js';
 import { env } from '../config/env.js';
-import { confirmWord, isGreeting, isStatusRequest, looksLikeQuestion, isBareDigit, strayConfirmWord } from './parse.js';
+import { confirmWord, isGreeting, isStatusRequest, looksLikeQuestion, isBareDigit, strayConfirmWord, splitLong } from './parse.js';
 import { smallTalkAnswer } from '../services/supportRules.js';
 import { menuStart, step as menuStep, renderText, realIo } from '../services/serviceMenu.js';
 import { menuInput } from '../services/menuRouter.js';
@@ -388,7 +389,19 @@ async function secretaryReply({ phone, userId, admin, text, waId, buttonId }) {
   }
   const r = await secretaryTurn({ admin, phone, userId, text: t, excludeWaId: waId, source: 'whatsapp' });
   if (!r.proposed) { await sendText({ phone, userId, text: r.text, kind: 'secretary' }); await keepAdmin(); return; }
-  const sent = await sendButtons({ phone, userId, text: r.text, buttons: [{ id: BTN_YES, title: 'אישור ✅' }, { id: BTN_NO, title: 'ביטול ❌' }], kind: 'confirm' });
+  // WhatsApp caps a button message's body at 1024 characters; a long read-back (an
+  // email's wording, several actions) goes out as a plain message with the buttons
+  // right under it, in as many parts as it takes — never cut. The buttons are sent
+  // only if every part of the read-back arrived.
+  const buttons = [{ id: BTN_YES, title: 'אישור ✅' }, { id: BTN_NO, title: 'ביטול ❌' }];
+  let sent;
+  if (r.text.length > 950) {
+    for (const part of splitLong(r.text.replace(/\nלאשר\?$/, ''))) {
+      sent = await sendText({ phone, userId, text: part, kind: 'confirm' });
+      if (!sent?.ok) break;
+    }
+    if (sent?.ok) sent = await sendButtons({ phone, userId, text: 'לאשר את כל הפעולות שלמעלה?', buttons, kind: 'confirm' });
+  } else sent = await sendButtons({ phone, userId, text: r.text, buttons, kind: 'confirm' });
   // Stored only once the read-back reached the admin: a yes can never approve
   // a proposal that was never shown.
   if (sent?.ok) await saveSession({ phone, userId, state: 'CONFIRM', pending: { secretary: { proposals: r.proposals } } });

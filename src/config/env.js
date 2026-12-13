@@ -91,6 +91,23 @@ export const env = {
   // Emergency escape hatch: ADMIN_PASSWORD_LOGIN=1 re-enables the email+password
   // admin login if Google sign-in is ever unavailable. Off by default — Google only.
   adminPasswordLogin: process.env.ADMIN_PASSWORD_LOGIN === '1',
+  // The WhatsApp secretary's access to ONE superadmin's own mailbox (services/secretaryPersonal.js):
+  // IMAP to read, SMTP to send as that person. Empty = not connected (the secretary
+  // then sends from the Zimna address only and cannot read mail). For Gmail: an app
+  // password, never the account password. SECRETARY_MAIL_OWNER = the admin login email
+  // that may use it (default: the mailbox address itself).
+  secretaryMail: {
+    imapHost: process.env.SECRETARY_MAIL_IMAP_HOST || '',
+    imapPort: Number(process.env.SECRETARY_MAIL_IMAP_PORT || 993),
+    smtpHost: process.env.SECRETARY_MAIL_SMTP_HOST || (process.env.SECRETARY_MAIL_IMAP_HOST || '').replace(/^imap\./, 'smtp.'),
+    smtpPort: Number(process.env.SECRETARY_MAIL_SMTP_PORT || 465),
+    user: process.env.SECRETARY_MAIL_USER || '',
+    pass: process.env.SECRETARY_MAIL_PASS || '',
+    owner: process.env.SECRETARY_MAIL_OWNER || '',
+    fromName: process.env.SECRETARY_MAIL_FROM_NAME || '',
+    // The provider-run web search for the secretary; '0' switches it off.
+    webSearch: process.env.SECRETARY_WEB_SEARCH !== '0',
+  },
   smtp: {
     host: process.env.SMTP_HOST || '',
     port: Number(process.env.SMTP_PORT || 587),

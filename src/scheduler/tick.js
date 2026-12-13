@@ -725,6 +725,11 @@ export function startScheduler() {
         }
       } catch (e) { console.error('alert digest:', e); }
       try {
+        // The secretary's timed reminders (services/secretaryPersonal.js): a WhatsApp to the admin when due.
+        const { deliverDueReminders } = await import('../services/secretaryPersonal.js');
+        await deliverDueReminders();
+      } catch (e) { console.error('secretary reminders:', e); }
+      try {
         // Archive recent outbound-call recordings off Yemot's Trash to our disk.
         const { sweepCallRecordings } = await import('../services/callRecording.js');
         await sweepCallRecordings();
