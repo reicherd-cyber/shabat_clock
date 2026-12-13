@@ -8,7 +8,9 @@
 import { Router, raw } from 'express';
 import { timingSafeEqual } from 'node:crypto';
 import { env } from '../config/env.js';
-import { signatureValid, extractInbound } from './parse.js';
+import { signatureValid, extractInbound, allFromTestPhones, devWebhookUrl } from './parse.js';
+import { getSetting } from '../services/settings.js';
+import { normalizePhone, parsePhoneList } from '../services/phone.js';
 import { handleInbound } from './bot.js';
 import { recordFailure } from '../services/authFailures.js';
 
@@ -30,6 +32,31 @@ whatsappRouter.get('/webhook', (req, res) => {
   return res.sendStatus(403);
 });
 
+// ── Dev forwarding ── the same test phones whose CALLS go to the dev server
+// (setting ivr.dev_forward_phones, see ivr/router.js) have their WhatsApp messages
+// handed to it too, so a new build of the bot is tried on the real number while
+// every other sender stays on production. Only where IVR_DEV_FORWARD_URL is set
+// (production). The delivery is passed on byte for byte with Meta's signature — the
+// dev server checks it with the same app secret — and the marker header stops a
+// misconfigured dev server from forwarding back. If the dev server does not take
+// it, production answers as usual: a test phone is never left without a reply.
+async function forwardedToDev(req, body, msgs) {
+  const url = devWebhookUrl(env.ivrDevForwardUrl);
+  if (!url || req.get('X-WA-Forwarded') === '1' || !msgs.length) return false;
+  if (!allFromTestPhones(msgs, parsePhoneList(await getSetting('ivr.dev_forward_phones')), normalizePhone)) return false;
+  try {
+    const r = await fetch(url, {
+      method: 'POST', body, signal: AbortSignal.timeout(8_000),
+      headers: { 'content-type': req.get('content-type') || 'application/json', 'x-hub-signature-256': req.get('x-hub-signature-256') || '', 'X-WA-Forwarded': '1' },
+    });
+    if (!r.ok) throw new Error(`dev server answered ${r.status}`);
+    return true;
+  } catch (e) {
+    console.error(`[whatsapp] dev forward failed (${normalizePhone(msgs[0]?.from)}):`, e.message);
+    return false;
+  }
+}
+
 whatsappRouter.post('/webhook', raw({ type: () => true, limit: '1mb' }), (req, res) => {
   const body = Buffer.isBuffer(req.body) ? req.body : Buffer.from('');
   if (env.whatsapp.appSecret) {
@@ -49,7 +76,9 @@ whatsappRouter.post('/webhook', raw({ type: () => true, limit: '1mb' }), (req, r
     return res.sendStatus(400);
   }
   res.sendStatus(200);
-  for (const msg of extractInbound(payload)) {
-    handleInbound(msg).catch((e) => console.error('[whatsapp] inbound failed:', e));
-  }
+  const msgs = extractInbound(payload);
+  forwardedToDev(req, body, msgs).catch(() => false).then((forwarded) => {
+    if (forwarded) return;
+    for (const msg of msgs) handleInbound(msg).catch((e) => console.error('[whatsapp] inbound failed:', e));
+  });
 });

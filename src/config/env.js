@@ -40,6 +40,7 @@ export const env = {
   // are proxied to this dev/staging server (origin, e.g. https://dev.example.com —
   // /ivr/<token> is appended; a full URL containing /ivr is used as-is). Empty =
   // no forwarding. The dev server leaves it empty (see router.js loop guard).
+  // The same phones' WhatsApp messages are forwarded too (whatsapp/router.js).
   ivrDevForwardUrl: process.env.IVR_DEV_FORWARD_URL || '',
   // Links in alert emails (monitor/guardian.js: unlock / revert).
   publicUrl: process.env.PUBLIC_URL || 'https://kosher-teltech.com',

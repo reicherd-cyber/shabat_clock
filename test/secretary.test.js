@@ -203,3 +203,19 @@ test('review fixes: long read-backs are sent whole, reminders pick a channel tha
   const proposals = [{ name: 'open_lead_for_customer', input: { user_id: 7, _t: 'משה כהן' } }, { name: 'create_order', input: { lead_id: -1, description: '4 בקרים', amount: 6000 } }];
   assert.equal(describeProposal('create_order', proposals[1].input, {}, proposals), 'הזמנה למשה כהן: 4 בקרים, ₪6,000');
 });
+
+test('whatsapp dev forwarding: only deliveries made entirely of test phones go to the dev server', async () => {
+  const { allFromTestPhones, devWebhookUrl } = await import('../src/whatsapp/parse.js');
+  const { normalizePhone } = await import('../src/services/phone.js');
+  const list = new Set(['0587610753']);
+  assert.equal(allFromTestPhones([{ from: '972587610753' }], list, normalizePhone), true);
+  assert.equal(allFromTestPhones([{ from: '972587610753' }, { from: '972501234567' }], list, normalizePhone), false); // a customer in the same delivery: production keeps it
+  assert.equal(allFromTestPhones([{ from: '972501234567' }], list, normalizePhone), false);
+  assert.equal(allFromTestPhones([], list, normalizePhone), false);        // delivery statuses only
+  assert.equal(allFromTestPhones([{ from: '972587610753' }], new Set(), normalizePhone), false);
+  assert.equal(devWebhookUrl('https://dev.example.com'), 'https://dev.example.com/whatsapp/webhook');
+  assert.equal(devWebhookUrl('https://dev.example.com/'), 'https://dev.example.com/whatsapp/webhook');
+  assert.equal(devWebhookUrl('https://dev.example.com/ivr/abc123'), 'https://dev.example.com/whatsapp/webhook');
+  assert.equal(devWebhookUrl(''), '');
+  assert.equal(devWebhookUrl('not a url'), '');
+});

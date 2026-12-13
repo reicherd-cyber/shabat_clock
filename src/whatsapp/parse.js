@@ -111,6 +111,21 @@ export const looksLikeQuestion = (text) => {
 // (confirmWord), because that branch runs first.
 export const isBareDigit = (t) => isIvrChoice(t);
 
+// Dev forwarding (router.js): a webhook delivery goes to the dev server only when
+// it carries messages and EVERY one of them is from a phone on the test list — the
+// signature covers the whole delivery, so it cannot be split. `phones` is a Set of
+// normalized numbers; `normalize` turns a sender into that form. Pure.
+export function allFromTestPhones(msgs, phones, normalize = (p) => p) {
+  return Array.isArray(msgs) && msgs.length > 0 && phones instanceof Set && phones.size > 0
+    && msgs.every((m) => phones.has(normalize(m?.from)));
+}
+// The dev server's webhook address from IVR_DEV_FORWARD_URL (an origin, or a full
+// URL that contains /ivr): '' when there is none. Pure.
+export function devWebhookUrl(forwardUrl) {
+  const base = String(forwardUrl || '').trim().replace(/\/ivr(\/.*)?$/, '').replace(/\/+$/, '');
+  return /^https?:\/\/[^/]+/.test(base) ? `${base}/whatsapp/webhook` : '';
+}
+
 // A text longer than one WhatsApp message (4096 characters) → parts that each
 // fit, cut between lines; a single line longer than a part is cut inside. Nothing
 // is dropped: the parts joined back give the text. Pure.
