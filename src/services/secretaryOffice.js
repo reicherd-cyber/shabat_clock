@@ -93,7 +93,7 @@ export const OFFICE_TOOLS = [
   { name: 'send_whatsapp', description: 'הודעת וואטסאפ מהקו של זימנא ללקוח (לפי user_id או מספר), בנוסח שהמנהל הכתיב. מגיעה רק אם הלקוח כתב לנו ב-24 השעות האחרונות.',
     input_schema: obj({ user_id: I('לקוח (אופציונלי)'), phone: S('מספר (אם אין user_id)'), text: S('נוסח ההודעה') }, ['text']) },
   { name: 'call_customer', description: 'חיוג דרך המערכת ללקוח או לכל מספר ישראלי אחר (עסק, ספק, מסעדה): הטלפון של המנהל מצלצל, וכשהוא עונה המערכת מחברת אותו לשם (הצד השני רואה את המספר של זימנא; השיחה מוקלטת).',
-    input_schema: obj({ phone: S('המספר לחיוג'), user_id: I('חשבון הלקוח (אופציונלי)'), lead_id: I('הליד (אופציונלי)') }, ['phone']) },
+    input_schema: obj({ phone: S('המספר לחיוג'), label: S('למי מתקשרים כשזה לא לקוח — שם העסק או האדם, כפי שנמצא (למשל "פיצה דומינוס נווה שאנן")'), user_id: I('חשבון הלקוח (אופציונלי)'), lead_id: I('הליד (אופציונלי)') }, ['phone']) },
   { name: 'open_lead_for_customer', description: 'פתיחת (או איתור) כרטיס המכירות של חשבון לקוח קיים, כדי לרשום לו הזמנה או הצעת מחיר. מחזיר lead_id.',
     input_schema: obj({ user_id: I('מזהה חשבון הלקוח') }, ['user_id']) },
   { name: 'create_quote', description: 'הצעת מחיר לליד (לפני הזמנה): תיאור וסכום כולל מע״מ. מחזיר קישור שהלקוח פותח ומאשר.',
@@ -273,7 +273,7 @@ export function describeOfficeProposal(name, input, proposals = []) {
     case 'update_ticket': return `פנייה #${i.ticket_id}: סטטוס ${STATUS_HE[i.status] || i.status}`;
     case 'send_email': return `${i.to_all === true ? `אימייל לכל הלקוחות (${i.recipients ?? '?'} נמענים)` : `אימייל אל ${i._t || `לקוח #${i.user_id}`}`} — נושא: "${i.subject}"\n"${short(i.body, 600)}"`;
     case 'send_whatsapp': return `וואטסאפ אל ${i._t ? `${i._t} ` : ''}${i.phone || ''}: "${short(i.text, 600)}"`;
-    case 'call_customer': return `חיוג אל ${i._t ? `${i._t} ` : ''}${i.phone} — הטלפון שלכם יצלצל ראשון`;
+    case 'call_customer': return `חיוג אל ${i._t || i.label ? `${i._t || short(i.label, 60)} ` : ''}${i.phone} — הטלפון שלכם יצלצל ראשון`;
     case 'open_lead_for_customer': return `כרטיס מכירות לחשבון הלקוח ${user(i.user_id)}`;
     case 'create_quote': return `הצעת מחיר ל${i._t || (i.lead_id < 0 ? proposals[-i.lead_id - 1]?.input?.name || proposals[-i.lead_id - 1]?.input?._t : null) || `ליד #${i.lead_id}`}: ${i.description}, ${ils(i.amount)} כולל מע״מ${i.valid_until ? `, בתוקף עד ${i.valid_until}` : ''}`;
     case 'update_quote': {
