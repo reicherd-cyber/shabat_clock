@@ -219,3 +219,22 @@ test('whatsapp dev forwarding: only deliveries made entirely of test phones go t
   assert.equal(devWebhookUrl(''), '');
   assert.equal(devWebhookUrl('not a url'), '');
 });
+
+test('second review: panel-only settings, empty changes, and what a superadmin may not see', async () => {
+  const { lockedSetting, protectedSetting, hasChange } = await import('../src/services/secretaryOffice.js');
+  // shown to the secretary, changed only in the panel
+  for (const k of ['whatsapp.secretary_phones', 'ivr.dev_forward_phones', 'ivr.service_phones', 'whatsapp.menu_phones', 'ivr.emergency_default_admin', 'ivr.emergency_windows', 'whatsapp.ignore_senders']) {
+    assert.equal(lockedSetting(k), true, k);
+    assert.equal(protectedSetting(k), false, `${k} stays readable`);
+  }
+  assert.equal(lockedSetting('security.lockdown'), true);
+  for (const k of ['whatsapp.greeting', 'ivr.tts_provider', 'alerts.digest_hour', 'email.broadcast_from']) assert.equal(lockedSetting(k), false, k);
+  // a change that changes nothing is refused when proposed
+  assert.equal(hasChange('update_schedule', { schedule_id: 40 }), false);
+  assert.equal(hasChange('update_schedule', { schedule_id: 40, is_enabled: false }), true);
+  assert.equal(hasChange('update_schedule', { schedule_id: 40, deleted: true }), true);
+  assert.equal(hasChange('update_schedule', { schedule_id: 40, deleted: false }), false);
+  assert.equal(hasChange('update_device', { device_id: 3 }), false);
+  assert.equal(hasChange('update_customer', { user_id: 7, notes: '' }), true); // clearing a field is a change
+  assert.equal(hasChange('send_email', { subject: 'x' }), true);              // not an update tool
+});

@@ -10,6 +10,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { env } from '../config/env.js';
 import { signatureValid, extractInbound, allFromTestPhones, devWebhookUrl } from './parse.js';
 import { getSetting } from '../services/settings.js';
+import { query } from '../db/pool.js';
 import { normalizePhone, parsePhoneList } from '../services/phone.js';
 import { handleInbound } from './bot.js';
 import { recordFailure } from '../services/authFailures.js';
@@ -50,6 +51,16 @@ async function forwardedToDev(req, body, msgs) {
       headers: { 'content-type': req.get('content-type') || 'application/json', 'x-hub-signature-256': req.get('x-hub-signature-256') || '', 'X-WA-Forwarded': '1' },
     });
     if (!r.ok) throw new Error(`dev server answered ${r.status}`);
+    // Production still knows the person wrote, and when (the 24-hour WhatsApp window,
+    // the chat log) — without the words, which belong to the dev server's conversation.
+    // Written only once the dev server took the delivery: a row here would make
+    // production's own handler drop the message as already seen.
+    for (const m of msgs) {
+      await query(
+        "INSERT IGNORE INTO whatsapp_messages (wa_message_id, phone, user_id, direction, kind, body, status) VALUES (?,?,NULL,'in',?,?,'forwarded')",
+        [m.waId, normalizePhone(m.from), m.buttonId ? 'button' : (m.type || 'text'), '[הועבר לשרת הבדיקות]'],
+      ).catch((e) => console.error('[whatsapp] forward trace failed:', e.message));
+    }
     return true;
   } catch (e) {
     console.error(`[whatsapp] dev forward failed (${normalizePhone(msgs[0]?.from)}):`, e.message);

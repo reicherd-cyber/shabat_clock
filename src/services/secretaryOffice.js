@@ -113,7 +113,38 @@ export const OFFICE_TOOLS = [
 // Settings the secretary neither shows nor changes: the guardian's and the
 // login's own switches, the mark of a copied database, the system's bookkeeping
 // ("last sent on…"), and anything that looks like a secret. The panel keeps them. Pure.
-export const protectedSetting = (key) => /^(security|sandbox)\./i.test(String(key || '')) || /(^|[._])last_/i.test(String(key || '')) || /secret|token|passw|api_?key|private/i.test(String(key || ''));
+export const protectedSetting = (key) => /^(security|sandbox)\./i.test(String(key || '')) || /(^|[._])last_/i.test(String(key || '')) || /secret(?!ary)|token|passw|api_?key|private/i.test(String(key || ''));
+// Settings the secretary shows but does not change: the lists that decide who
+// reaches which feature (…_phones: the secretary itself, the dev-forward list, the
+// service line), the emergency on-call roster and the ignored senders. A slip in
+// one of these locks an admin out or reroutes a phone; they are edited in the panel. Pure.
+export const lockedSetting = (key) => protectedSetting(key) || /_phones$|^ivr\.emergency_|ignore_senders$/i.test(String(key || ''));
+
+// WhatsApp delivers a free-form message only within 24 hours of the person's last
+// message to us; outside that window the API still answers "accepted" and the
+// message is dropped later. So a send is refused up front unless the person wrote
+// recently — never reported as sent on the API's word alone.
+const WHATSAPP_WINDOW_MS = 23.5 * 3600_000;
+async function assertWhatsappWindow(phone) {
+  const [r] = await query("SELECT MAX(created_at) AS t FROM whatsapp_messages WHERE phone = ? AND direction = 'in'", [phone]);
+  if (!r?.t || Date.now() - new Date(r.t).getTime() > WHATSAPP_WINDOW_MS) {
+    throw new Error(`אי אפשר לשלוח וואטסאפ אל ${phone}: הוא לא כתב לנו ב-24 השעות האחרונות, ווואטסאפ לא ימסור את ההודעה. להציע למנהל אימייל או שיחה במקום`);
+  }
+}
+// The numbers of the OTHER superadmins: their chats with the secretary are their own.
+async function otherAdminPhones(ctx) {
+  const rows = await query('SELECT phone FROM admins WHERE phone IS NOT NULL AND phone <> ?', [ctx.phone || '']);
+  return rows.map((r) => r.phone).filter(Boolean);
+}
+// 8. A change that changes nothing is refused when proposed, not after the admin's yes.
+const CHANGE_FIELDS = {
+  update_customer: ['full_name', 'notes', 'email', 'status', 'require_pin', 'add_phone', 'remove_phone'],
+  update_device: ['name', 'is_enabled', 'mute_alerts'],
+  update_channel: ['name', 'ivr_digit', 'is_enabled'],
+  update_schedule: ['is_enabled', 'deleted'],
+  update_quote: ['description', 'amount', 'valid_until', 'notes', 'status'],
+};
+export const hasChange = (name, input) => !CHANGE_FIELDS[name] || CHANGE_FIELDS[name].some((k) => input?.[k] !== undefined && !(k === 'deleted' && input[k] !== true));
 
 export const OFFICE_READS = new Set(['list_customers', 'customer_schedules', 'list_devices', 'device_details', 'stock', 'activity_history', 'list_orders', 'list_quotes', 'whatsapp_log', 'email_log', 'action_log', 'get_settings', 'list_admins', 'contact_card']);
 const OFFICE_NAMES = new Set(OFFICE_TOOLS.map((t) => t.name));
@@ -137,6 +168,7 @@ const SERVER_KEYS = ['actions', 'tz', 'clarification', 'version', 'old', 'recipi
 export async function prepareOffice(name, input, ctx) {
   const i = Object.fromEntries(Object.entries(input || {}).filter(([k]) => !k.startsWith('_') && !SERVER_KEYS.includes(k)));
   const real = (v) => Number.isInteger(Number(v)) && Number(v) > 0;
+  if (!hasChange(name, i)) throw new Error('לא נאמר מה לשנות — לקרוא לכלי עם השדה שמשתנה, או לשאול את המנהל');
   switch (name) {
     case 'update_customer':
     case 'open_lead_for_customer':
@@ -191,6 +223,7 @@ export async function prepareOffice(name, input, ctx) {
         if (!phone) { const [p] = await query('SELECT phone FROM user_phones WHERE user_id = ? AND deleted_at IS NULL ORDER BY is_primary DESC, id LIMIT 1', [u.id]); phone = p?.phone || ''; }
       }
       if (!phone) throw new Error('חסר מספר טלפון לשליחה');
+      await assertWhatsappWindow(phone);
       return { ...i, phone };
     }
     case 'call_customer': {
@@ -213,12 +246,17 @@ export async function prepareOffice(name, input, ctx) {
       const { quoteWithLead } = await import('./quotes.js');
       const q = await quoteWithLead('q.id = ?', Number(i.quote_id));
       if (!q) throw new Error(`אין הצעת מחיר #${i.quote_id}`);
+      if (name === 'send_quote' && i.via === 'whatsapp') {
+        const to = normalizePhone(String(q.lead_phone || '').split(/[,\s]+/)[0]);
+        if (!to) throw new Error('אין מספר טלפון בכרטיס המכירות');
+        await assertWhatsappWindow(to);
+      }
       // The approval is bound to the wording and the price read back now.
       return { ...i, _t: quoteLabel(q), ...(name === 'approve_quote' ? { version: q.version } : {}) };
     }
     case 'update_setting': {
       const key = String(i.key || '').trim();
-      if (protectedSetting(key)) throw new Error(`ההגדרה ${key} היא הגדרת אבטחה או מצב פנימי של המערכת — משנים אותה רק בפאנל הניהול`);
+      if (lockedSetting(key)) throw new Error(`ההגדרה ${key} קובעת אבטחה, הרשאות או ניתוב — משנים אותה רק בפאנל הניהול`);
       const [row] = await query('SELECT setting_value FROM settings WHERE setting_key = ?', [key]);
       if (!row) throw new Error(`אין הגדרה בשם ${key} — לחפש את המפתח המדויק עם get_settings`);
       return { key, value: String(i.value ?? ''), old: row.setting_value ?? '' };
@@ -365,10 +403,11 @@ async function runOfficeTool(name, input, ctx) {
       if (input.user_id) rows = rows.filter((d) => Number(d.user_id) === Number(input.user_id));
       const only = input.only || 'all';
       if (only === 'disabled') rows = rows.filter((d) => !d.is_enabled);
-      else rows = rows.filter((d) => d.is_enabled);
-      if (only === 'offline') rows = rows.filter((d) => !d.is_online);
-      if (only === 'sync_error') rows = rows.filter((d) => d.sync_status === 'error');
-      return { count: rows.length, devices: rows.slice(-70).map((d) => ({ id: d.id, name: d.name, customer: d.owner_name, user_id: d.user_id, mac: d.device_uid || d.removed_uid, channels: d.relay_count, online: Boolean(d.is_online), waiting_first_contact: Boolean(d.first_contact_pending) || undefined, last_seen_at: d.last_seen_at, fw: d.fw_version, sync: d.sync_status, sync_error: d.sync_error || undefined, returned_to_stock: d.returned_to_stock_at || undefined })) };
+      // offline / sync_error are about devices in service; "all" is every device, disabled ones marked
+      if (only === 'offline') rows = rows.filter((d) => d.is_enabled && !d.is_online);
+      if (only === 'sync_error') rows = rows.filter((d) => d.is_enabled && d.sync_status === 'error');
+      const MAX = 70;
+      return { count: rows.length, ...(rows.length > MAX ? { truncated: true, note: `מוצגים ${MAX} המכשירים האחרונים מתוך ${rows.length} — לצמצם לפי לקוח או סינון` } : {}), devices: rows.slice(-MAX).map((d) => ({ id: d.id, name: d.name, disabled: d.is_enabled ? undefined : true, customer: d.owner_name, user_id: d.user_id, mac: d.device_uid || d.removed_uid, channels: d.relay_count, online: Boolean(d.is_online), waiting_first_contact: Boolean(d.first_contact_pending) || undefined, last_seen_at: d.last_seen_at, fw: d.fw_version, sync: d.sync_status, sync_error: d.sync_error || undefined, returned_to_stock: d.returned_to_stock_at || undefined })) };
     }
     case 'device_details': {
       const id = need(input.device_id, 'device_id');
@@ -424,6 +463,10 @@ async function runOfficeTool(name, input, ctx) {
       const cond = ['m.created_at >= UTC_TIMESTAMP() - INTERVAL ? HOUR']; const params = [lim(input.hours, 72, 24 * 60)];
       const phone = normalizePhone(String(input.phone || ''));
       if (phone) { cond.push('m.phone = ?'); params.push(phone); } else { cond.push('m.phone <> ?'); params.push(ctx.phone || ''); } // not the admin's own chat with the secretary
+      // …and never another superadmin's: that chat carries their mail and their notes.
+      const others = await otherAdminPhones(ctx);
+      if (phone && others.includes(phone)) throw new Error('זו שיחה של מנהל אחר עם המזכירה שלו — היא לא חלק מהיומן');
+      if (others.length) { cond.push(`m.phone NOT IN (${others.map(() => '?').join(',')})`); params.push(...others); }
       if (input.q) { cond.push('m.body LIKE ?'); params.push(`%${input.q}%`); }
       const rows = await query(
         `SELECT m.id, m.phone, u.full_name AS customer, m.direction, m.kind, LEFT(m.body, 300) AS body, m.status, m.created_at
@@ -452,7 +495,7 @@ async function runOfficeTool(name, input, ctx) {
     case 'get_settings': {
       const q = String(input.q || '').trim().toLowerCase();
       const rows = (await listSettings()).filter((s) => !protectedSetting(s.setting_key)).filter((s) => !q || String(s.setting_key).toLowerCase().includes(q) || String(s.description || '').toLowerCase().includes(q));
-      return { count: rows.length, settings: rows.slice(0, 40).map((s) => ({ key: s.setting_key, value: short(s.setting_value, 400), description: s.description || undefined })) };
+      return { count: rows.length, settings: rows.slice(0, 40).map((s) => ({ key: s.setting_key, value: short(s.setting_value, 400), description: s.description || undefined, panel_only: lockedSetting(s.setting_key) || undefined })) };
     }
     case 'list_admins':
       return query('SELECT id, name, email, phone, role, is_active, last_login_at FROM admins ORDER BY id');
@@ -462,6 +505,9 @@ async function runOfficeTool(name, input, ctx) {
       if (!input.user_id && !input.lead_id && !phone) throw new Error('צריך חשבון לקוח, ליד או מספר טלפון');
       const card = await contactCard({ userId: input.user_id || null, leadId: input.lead_id || null, phone });
       if (!card) throw new Error('לא נמצא כרטיס כזה');
+      const others = new Set(await otherAdminPhones(ctx));
+      if (phone && others.has(phone)) throw new Error('זה המספר של מנהל אחר — הכרטיס שלו אינו זמין מכאן');
+      if (Array.isArray(card.timeline)) card.timeline = card.timeline.filter((t) => !(t.kind === 'whatsapp' && others.has(t.phone)));
       if (Array.isArray(card.timeline)) {
         card.timeline = [...card.timeline].sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, 25).map((t) => ({ ...t, detail: t.detail ? short(t.detail, 160) : t.detail, body: t.body ? short(t.body, 160) : t.body }));
       }
@@ -614,6 +660,7 @@ async function runOfficeTool(name, input, ctx) {
       const phone = normalizePhone(String(input.phone || ''));
       const text = String(input.text || '').trim().slice(0, 3000);
       if (!phone || !text) throw new Error('מספר ונוסח נדרשים');
+      await assertWhatsappWindow(phone);
       const { sendText } = await import('../whatsapp/client.js');
       const r = await sendText({ phone, userId: input.user_id > 0 ? Number(input.user_id) : null, text, kind: 'admin_message' });
       if (!r?.ok) throw new Error(`וואטסאפ לא קיבל את ההודעה (${r?.error || 'לא ידוע'}) — אפשר לכתוב ללקוח רק אם הוא כתב לנו ב-24 השעות האחרונות`);
@@ -693,6 +740,7 @@ async function runOfficeTool(name, input, ctx) {
       } else if (input.via === 'whatsapp') {
         to = normalizePhone(String(q.lead_phone || '').split(/[,\s]+/)[0]);
         if (!to) throw new Error('אין מספר טלפון בכרטיס המכירות');
+        await assertWhatsappWindow(to);
         const { sendText } = await import('../whatsapp/client.js');
         const r = await sendText({ phone: to, userId: q.lead_user_id || null, kind: 'admin_message', text: `שלום ${name}, הצעת מחיר מספר ${q.id} מזימנא על סך ₪${amount} כולל מע״מ${until ? `, בתוקף עד ${until}` : ''}.\nלצפייה ולאישור:\n${url}` });
         if (!r?.ok) throw new Error(`וואטסאפ לא קיבל את ההודעה (${r?.error || 'לא ידוע'}) — אפשר לכתוב ללקוח רק אם הוא כתב לנו ב-24 השעות האחרונות. הקישור להעברה ידנית: ${url}`);
@@ -718,7 +766,7 @@ async function runOfficeTool(name, input, ctx) {
     }
     case 'update_setting': {
       const key = String(input.key || '').trim();
-      if (protectedSetting(key)) throw new Error(`ההגדרה ${key} משתנה רק בפאנל הניהול`);
+      if (lockedSetting(key)) throw new Error(`ההגדרה ${key} משתנה רק בפאנל הניהול`);
       const [row] = await query('SELECT setting_value FROM settings WHERE setting_key = ?', [key]);
       if (!row) throw new Error(`אין הגדרה בשם ${key}`);
       // What the admin approved was "from this value to that one": a value changed since is not overwritten blind.

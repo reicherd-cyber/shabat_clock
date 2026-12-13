@@ -56,6 +56,13 @@ export function groupTickets(rows) {
     g.newCount = g.rows.filter((m) => m.status === 'new').length;
     // הסטטוס של הקבוצה = הדחוף ביותר שבה
     g.status = g.newCount ? 'new' : g.rows.some((m) => m.status === 'read') ? 'read' : 'closed';
+    // מה ששורה בודדת מראה ואסור שייעלם בקיפול: לקוח שענה ומחכה לתשובה, וניתוק ללא הודעה
+    g.waiting = g.rows.filter((m) => m.reply_count > 0 && m.last_sender === 'user').length;
+    g.hangups = g.rows.filter((m) => m.voicemail_hangup).length;
+    // קבוצה של חשבון לקוח נקראת בשם הלקוח, גם כשהפנייה האחרונה שלו היא הודעה קולית
+    g.named = g.rows.find((m) => m.user_name) || null;
+    g.name = g.named ? g.named.user_name : nameOf(g.rows[0]);
+    g.sources = [...new Set(g.rows.map((m) => m.source))];
   }
   return groups;
 }
@@ -305,11 +312,21 @@ export function SupportInbox() {
                 <span className={`text-xs font-medium rounded-full px-2 py-0.5 shrink-0 ${STATUS[g.status].cls}`}>{STATUS[g.status].label}</span>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-baseline gap-2 flex-wrap">
-                    {isPhone(g.rows[0]) && <Phone size={13} className="shrink-0 self-center text-accent" aria-hidden="true" />}
-                    {isWa(g.rows[0]) && <MessageCircle size={13} className="shrink-0 self-center text-[#25d366]" aria-hidden="true" />}
-                    <span className={`truncate ${g.newCount ? 'font-bold' : 'font-medium'}`} dir={isPhone(g.rows[0]) ? 'ltr' : undefined}>{nameOf(g.rows[0])}</span>
+                    {g.sources.includes('phone') && <Phone size={13} className="shrink-0 self-center text-accent" aria-label="הודעות קוליות" />}
+                    {g.sources.includes('whatsapp') && <MessageCircle size={13} className="shrink-0 self-center text-[#25d366]" aria-label="וואטסאפ" />}
+                    <span className={`truncate ${g.newCount ? 'font-bold' : 'font-medium'}`} dir={g.named ? undefined : 'ltr'}>{g.name}</span>
                     <span className="text-xs text-muted shrink-0">{g.rows.length} פניות</span>
                     {g.newCount > 0 && <span className="text-xs font-bold rounded-full px-2 py-0.5 shrink-0 bg-[#B42318] text-white">{g.newCount} {g.newCount === 1 ? 'חדשה' : 'חדשות'}</span>}
+                    {g.waiting > 0 && (
+                      <span className="flex items-center gap-1 text-xs font-medium shrink-0 text-[#B42318]" title="הלקוח ענה — ממתין לתשובה">
+                        <MessageSquare size={13} />{g.waiting === 1 ? 'ממתין לתשובה' : `${g.waiting} ממתינות לתשובה`}
+                      </span>
+                    )}
+                    {g.hangups > 0 && (
+                      <span className="flex items-center gap-1 text-xs shrink-0 text-[#e11d48]" title="ניתק לפני שהשאיר הודעה">
+                        <PhoneOff size={13} />{g.hangups}
+                      </span>
+                    )}
                   </div>
                   <div className="text-sm text-muted truncate">{g.rows[0].body}</div>
                 </div>

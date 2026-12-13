@@ -158,9 +158,9 @@ export async function preparePersonal(name, input, ctx) {
     case 'delete_note':
     case 'cancel_reminder': {
       const id = Number(name === 'delete_note' ? i.note_id : i.reminder_id);
-      const [row] = await query('SELECT body, due_at, sent_at FROM secretary_memos WHERE id = ? AND admin_id = ? AND kind = ? AND deleted_at IS NULL', [id, ctx.admin.id, name === 'delete_note' ? 'note' : 'reminder']);
+      const [row] = await query('SELECT body, due_at, sent_at, sent_via FROM secretary_memos WHERE id = ? AND admin_id = ? AND kind = ? AND deleted_at IS NULL', [id, ctx.admin.id, name === 'delete_note' ? 'note' : 'reminder']);
       if (!row) throw new Error(name === 'delete_note' ? `אין פתק #${id}` : `אין תזכורת #${id}`);
-      if (name === 'cancel_reminder' && row.sent_at) throw new Error('התזכורת הזאת כבר נשלחה');
+      if (name === 'cancel_reminder' && row.sent_at && row.sent_via !== 'failed') throw new Error('התזכורת הזאת כבר נשלחה');
       return { ...i, _t: `${short(row.body, 120)}${row.due_at ? ` (${localStamp(row.due_at)})` : ''}` };
     }
     case 'set_reminder': {
@@ -290,7 +290,7 @@ export async function runPersonal(name, input, ctx) {
     case 'delete_note':
     case 'cancel_reminder': {
       const id = Number(name === 'delete_note' ? input.note_id : input.reminder_id);
-      const r = await query(`UPDATE secretary_memos SET deleted_at = UTC_TIMESTAMP() WHERE id = ? AND admin_id = ? AND kind = ? AND deleted_at IS NULL${name === 'cancel_reminder' ? ' AND sent_at IS NULL' : ''}`, [id, admin.id, name === 'delete_note' ? 'note' : 'reminder']);
+      const r = await query(`UPDATE secretary_memos SET deleted_at = UTC_TIMESTAMP() WHERE id = ? AND admin_id = ? AND kind = ? AND deleted_at IS NULL${name === 'cancel_reminder' ? " AND (sent_at IS NULL OR sent_via = 'failed')" : ''}`, [id, admin.id, name === 'delete_note' ? 'note' : 'reminder']);
       if (!r.affectedRows) throw new Error('לא נמצא, או שכבר טופל');
       await logAction(actorObj, 'delete', 'secretary_memo', id, { ...via });
       return { ok: true };
@@ -351,6 +351,13 @@ export const REMINDER_MAX_ATTEMPTS = 5;
 // times); after that the reminder is marked 'failed', stays on the secretary's
 // list, and the superadmins are alerted.
 export async function deliverDueReminders() {
+  // A claim nobody finished: the server stopped between taking the reminder and
+  // sending it (a deploy, a crash). After 10 minutes with no outcome recorded it is
+  // released and goes out on this pass — late, which beats never.
+  await query(
+    `UPDATE secretary_memos SET sent_at = NULL
+      WHERE kind = 'reminder' AND deleted_at IS NULL AND origin = ? AND sent_via IS NULL
+        AND sent_at IS NOT NULL AND sent_at < UTC_TIMESTAMP() - INTERVAL 10 MINUTE`, [instanceId()]).catch((e) => console.error('[secretary] stale reminder release failed:', e.message));
   const due = await query(
     `SELECT m.id, m.body, m.due_at, m.attempts, a.id AS admin_id, a.phone, a.email, a.name,
             (SELECT MAX(w.created_at) FROM whatsapp_messages w WHERE w.phone = a.phone AND w.direction = 'in') AS last_in

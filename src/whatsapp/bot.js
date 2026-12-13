@@ -51,6 +51,7 @@ import { smallTalkAnswer } from '../services/supportRules.js';
 import { menuStart, step as menuStep, renderText, realIo } from '../services/serviceMenu.js';
 import { menuInput } from '../services/menuRouter.js';
 import { phoneAllowed } from '../services/rollout.js';
+import { sandboxOn } from '../config/sandbox.js';
 
 // ── מוקד שירות: the numbered menu (services/serviceMenu.js), phase 1 2026-10-27 ──
 // A greeting or a bare digit opens it; while a branch is open every message
@@ -302,7 +303,10 @@ export async function completeAdminLink({ token, adminId }) {
 }
 async function enterAdminMode({ phone, userId, admin, after, claimed = false }) {
   if (!claimed) await saveSession({ phone, userId, state: 'ADMIN', pending: {} });
-  await sendText({ phone, userId, text: `✅ מצב מנהל פעיל ל-30 דקות. כתבו "לקוח" לחזור לחשבון הלקוח.\n\n${SECRETARY_HELP}`, kind: 'secretary' });
+  // On a server whose database is a copy of production, what the admin does here is
+  // not real and does not last — said at the door, every time.
+  const testNote = sandboxOn() ? '\n⚠️ זהו שרת הבדיקות: הנתונים הם העתק, ומה שנרשם כאן (פתקים, תזכורות, הזמנות) נמחק בכל לילה ואינו מגיע למערכת האמיתית.' : '';
+  await sendText({ phone, userId, text: `✅ מצב מנהל פעיל ל-30 דקות. כתבו "לקוח" לחזור לחשבון הלקוח.${testNote}\n\n${SECRETARY_HELP}`, kind: 'secretary' });
   if (after) await secretaryReply({ phone, userId, admin, text: after, waId: null, buttonId: null });
 }
 async function customerMode({ phone, userId, user }) {
