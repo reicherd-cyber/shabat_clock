@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { adminApi, tokens } from '../api.js';
 import { Card, Button, Input, Modal, ErrorNote, useAsync, SectionHead, RangeFilter, rangeStamps, RANGE_LOG, FilterSelect } from '../ui.jsx';
-import { MessageSquare, MessageCircle, Send, Phone, PhoneOff, Inbox, Bot, BarChart3, Sparkles, RefreshCw } from 'lucide-react';
+import { MessageSquare, MessageCircle, Send, Phone, PhoneOff, Inbox, Bot, BarChart3, Sparkles, RefreshCw, ChevronDown } from 'lucide-react';
 import HelpChats from './HelpChats.jsx';
 import DeskStats from './DeskStats.jsx';
 import { CallButton } from './CallButton.jsx';
@@ -33,6 +33,32 @@ const isWa = (m) => m?.source === 'whatsapp';
 // Israeli local form → 972…; a foreign sender already carries its country code.
 const waDigits = (p) => { const d = String(p || '').replace(/\D/g, ''); return d.startsWith('0') ? `972${d.slice(1)}` : d; };
 const nameOf = (m) => (isPhone(m) || (isWa(m) && !m.user_name) ? (m.phone || 'מספר חסוי') : (m?.user_name || '—'));
+
+// הרשימה מקופלת לפי פונה: כל הפניות של אותו חשבון לקוח, או של אותו מספר טלפון
+// (מתקשר לא רשום), הן שורה אחת עם מספר הפניות ומספר החדשות; לחיצה פורשת אותן.
+// פנייה בלי חשבון ובלי מספר (מספר חסוי) נשארת שורה בפני עצמה. הסדר נשמר: קבוצה
+// יושבת במקום של הפנייה האחרונה שלה (השורות מגיעות מהחדשה לישנה). Pure.
+const groupKey = (m) => {
+  if (m.user_id) return `u${m.user_id}`;
+  const d = String(m.phone || '').replace(/\D/g, '');
+  return d ? `p${d.startsWith('972') ? `0${d.slice(3)}` : d}` : `m${m.id}`;
+};
+export function groupTickets(rows) {
+  const byKey = new Map();
+  const groups = [];
+  for (const m of rows || []) {
+    const key = groupKey(m);
+    let g = byKey.get(key);
+    if (!g) { g = { key, rows: [] }; byKey.set(key, g); groups.push(g); }
+    g.rows.push(m);
+  }
+  for (const g of groups) {
+    g.newCount = g.rows.filter((m) => m.status === 'new').length;
+    // הסטטוס של הקבוצה = הדחוף ביותר שבה
+    g.status = g.newCount ? 'new' : g.rows.some((m) => m.status === 'read') ? 'read' : 'closed';
+  }
+  return groups;
+}
 
 // נגן להודעה קולית: הקובץ נשלף דרך השרת עם כותרת ההרשאה (לא <audio src> ישיר),
 // כמו בדף ההקלטות. עד שההעתקה מימות הסתיימה השרת מחזיר 404 — מציעים לנסות שוב.
@@ -111,6 +137,8 @@ export function SupportInbox() {
   const [custom, setCustom] = useState(EMPTY_CUSTOM);
   const [search, setSearch] = useState('');
   const [open, setOpen] = useState(null); // the row shown in the modal
+  const [unfolded, setUnfolded] = useState(() => new Set()); // keys of the groups shown in full
+  const toggleGroup = (key) => setUnfolded((cur) => { const next = new Set(cur); if (next.has(key)) next.delete(key); else next.add(key); return next; });
   const [thread, setThread] = useState(null); // replies of the open row (null = loading)
   const [reply, setReply] = useState('');
   const [confirmClose, setConfirmClose] = useState(null); // row pending "טופלה" confirm
@@ -188,6 +216,32 @@ export function SupportInbox() {
   const filtering = fStatus || fSource || search || period !== 'all';
   const transcript = open?.transcript ? (() => { try { return JSON.parse(open.transcript); } catch { return []; } })() : [];
 
+  // שורת פנייה אחת — ברשימה עצמה, או (nested) בתוך קבוצה פרושה.
+  const ticketRow = (m, nested = false) => (
+    <div key={m.id} onClick={() => openRow(m)}
+      className={`flex items-center gap-3 py-3 border-b border-line last:border-b-0 cursor-pointer hover:bg-surface2/50 ${nested ? 'ps-8 pe-4' : 'px-4'}`}>
+      <span className={`text-xs font-medium rounded-full px-2 py-0.5 shrink-0 ${STATUS[m.status].cls}`}>{STATUS[m.status].label}</span>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-baseline gap-2">
+          {isPhone(m) && (m.voicemail_hangup
+            ? <PhoneOff size={13} className="shrink-0 self-center text-[#e11d48]" aria-label="ניתק ללא הודעה" />
+            : <Phone size={13} className="shrink-0 self-center text-accent" aria-label="הודעה קולית" />)}
+          {isWa(m) && <MessageCircle size={13} className="shrink-0 self-center text-[#25d366]" aria-label="וואטסאפ" />}
+          <span className={`truncate ${m.status === 'new' ? 'font-bold' : 'font-medium'}`} dir={isPhone(m) ? 'ltr' : undefined}>{nameOf(m)}</span>
+          {m.topic && <span className="text-xs text-muted shrink-0">{TOPIC_LABELS[m.topic] || m.topic}</span>}
+        </div>
+        <div className="text-sm text-muted truncate">{m.body}</div>
+      </div>
+      {m.reply_count > 0 && (
+        <span className={`flex items-center gap-1 text-xs shrink-0 ${m.last_sender === 'user' ? 'text-[#B42318] font-medium' : 'text-muted'}`}
+          title={m.last_sender === 'user' ? 'המשתמש ענה — ממתין לתשובה' : 'נענתה'}>
+          <MessageSquare size={13} />{m.reply_count}
+        </span>
+      )}
+      <span className="text-xs text-muted shrink-0" dir="ltr">{fmtTs(m.last_reply_at || m.created_at)}</span>
+    </div>
+  );
+
   return (
     <div className="space-y-4">
       <SectionHead title="פניות תמיכה" />
@@ -244,30 +298,27 @@ export function SupportInbox() {
         ) : data.rows.length === 0 ? (
           <p className="text-muted p-8 text-center">אין פניות{filtering ? ' בסינון הנוכחי' : ''} 🎉</p>
         ) : (
-          data.rows.map((m) => (
-            <div key={m.id} onClick={() => openRow(m)}
-              className="flex items-center gap-3 px-4 py-3 border-b border-line last:border-b-0 cursor-pointer hover:bg-surface2/50">
-              <span className={`text-xs font-medium rounded-full px-2 py-0.5 shrink-0 ${STATUS[m.status].cls}`}>{STATUS[m.status].label}</span>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-baseline gap-2">
-                  {isPhone(m) && (m.voicemail_hangup
-                    ? <PhoneOff size={13} className="shrink-0 self-center text-[#e11d48]" aria-label="ניתק ללא הודעה" />
-                    : <Phone size={13} className="shrink-0 self-center text-accent" aria-label="הודעה קולית" />)}
-                  {isWa(m) && <MessageCircle size={13} className="shrink-0 self-center text-[#25d366]" aria-label="וואטסאפ" />}
-                  <span className={`truncate ${m.status === 'new' ? 'font-bold' : 'font-medium'}`} dir={isPhone(m) ? 'ltr' : undefined}>{nameOf(m)}</span>
-                  {m.topic && <span className="text-xs text-muted shrink-0">{TOPIC_LABELS[m.topic] || m.topic}</span>}
+          groupTickets(data.rows).map((g) => (g.rows.length === 1 ? ticketRow(g.rows[0]) : (
+            <div key={g.key} className="border-b border-line last:border-b-0">
+              <div onClick={() => toggleGroup(g.key)} role="button" aria-expanded={unfolded.has(g.key)}
+                className="flex items-center gap-3 px-4 py-3 cursor-pointer hover:bg-surface2/50">
+                <span className={`text-xs font-medium rounded-full px-2 py-0.5 shrink-0 ${STATUS[g.status].cls}`}>{STATUS[g.status].label}</span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-baseline gap-2 flex-wrap">
+                    {isPhone(g.rows[0]) && <Phone size={13} className="shrink-0 self-center text-accent" aria-hidden="true" />}
+                    {isWa(g.rows[0]) && <MessageCircle size={13} className="shrink-0 self-center text-[#25d366]" aria-hidden="true" />}
+                    <span className={`truncate ${g.newCount ? 'font-bold' : 'font-medium'}`} dir={isPhone(g.rows[0]) ? 'ltr' : undefined}>{nameOf(g.rows[0])}</span>
+                    <span className="text-xs text-muted shrink-0">{g.rows.length} פניות</span>
+                    {g.newCount > 0 && <span className="text-xs font-bold rounded-full px-2 py-0.5 shrink-0 bg-[#B42318] text-white">{g.newCount} {g.newCount === 1 ? 'חדשה' : 'חדשות'}</span>}
+                  </div>
+                  <div className="text-sm text-muted truncate">{g.rows[0].body}</div>
                 </div>
-                <div className="text-sm text-muted truncate">{m.body}</div>
+                <span className="text-xs text-muted shrink-0" dir="ltr">{fmtTs(g.rows[0].last_reply_at || g.rows[0].created_at)}</span>
+                <ChevronDown size={16} className={`shrink-0 text-muted transition-transform ${unfolded.has(g.key) ? 'rotate-180' : ''}`} aria-hidden="true" />
               </div>
-              {m.reply_count > 0 && (
-                <span className={`flex items-center gap-1 text-xs shrink-0 ${m.last_sender === 'user' ? 'text-[#B42318] font-medium' : 'text-muted'}`}
-                  title={m.last_sender === 'user' ? 'המשתמש ענה — ממתין לתשובה' : 'נענתה'}>
-                  <MessageSquare size={13} />{m.reply_count}
-                </span>
-              )}
-              <span className="text-xs text-muted shrink-0" dir="ltr">{fmtTs(m.last_reply_at || m.created_at)}</span>
+              {unfolded.has(g.key) && <div className="bg-surface2/30 border-t border-line">{g.rows.map((m) => ticketRow(m, true))}</div>}
             </div>
-          ))
+          )))
         )}
       </Card>
 
