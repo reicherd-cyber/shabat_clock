@@ -209,11 +209,11 @@ export async function prepareOffice(name, input, ctx) {
     case 'send_email': {
       if (i.to_all === true) {
         const { broadcastRecipientCount } = await import('./email.js');
-        return { ...i, user_id: undefined, recipients: await broadcastRecipientCount() };
+        return { ...i, subject: String(i.subject || '').trim().slice(0, 200), body: String(i.body || '').trim(), user_id: undefined, recipients: await broadcastRecipientCount() };
       }
       const u = await userRow(need(i.user_id, 'user_id'));
       if (!u.email) throw new Error(`ל${u.full_name} אין כתובת אימייל בחשבון`);
-      return { ...i, _t: `${u.full_name} <${u.email}>` };
+      return { ...i, subject: String(i.subject || '').trim().slice(0, 200), body: String(i.body || '').trim(), _t: `${u.full_name} <${u.email}>` };
     }
     case 'send_whatsapp': {
       let phone = normalizePhone(String(i.phone || ''));
@@ -223,8 +223,11 @@ export async function prepareOffice(name, input, ctx) {
         if (!phone) { const [p] = await query('SELECT phone FROM user_phones WHERE user_id = ? AND deleted_at IS NULL ORDER BY is_primary DESC, id LIMIT 1', [u.id]); phone = p?.phone || ''; }
       }
       if (!phone) throw new Error('חסר מספר טלפון לשליחה');
+      const text = String(i.text || '').trim();
+      if (!text) throw new Error('חסר נוסח להודעה');
+      if (text.length > 3000) throw new Error('ההודעה ארוכה מדי לוואטסאפ (מעל 3,000 תווים) — לקצר או לשלוח באימייל');
       await assertWhatsappWindow(phone);
-      return { ...i, phone };
+      return { ...i, phone, text };
     }
     case 'call_customer': {
       const phone = normalizePhone(String(i.phone || ''));
@@ -282,7 +285,7 @@ export function describeOfficeProposal(name, input, proposals = []) {
       if (i.full_name !== undefined) parts.push(`שם: ${i.full_name}`);
       if (i.status !== undefined) parts.push(i.status === 'suspended' ? 'השעיית החשבון' : 'החזרת החשבון לפעילות');
       if (i.email !== undefined) parts.push(`אימייל: ${i.email || '—'}`);
-      if (i.notes !== undefined) parts.push(`הערות: ${short(i.notes) || '—'}`);
+      if (i.notes !== undefined) parts.push(`הערות: ${i.notes || '—'}`);
       if (i.require_pin !== undefined) parts.push(`קוד אישי בטלפון: ${yesNo(i.require_pin)}`);
       if (i.add_phone) parts.push(`הוספת מספר ${i.add_phone}`);
       if (i.remove_phone) parts.push(`הסרת מספר ${i.remove_phone}`);
@@ -299,7 +302,7 @@ export function describeOfficeProposal(name, input, proposals = []) {
     }
     case 'return_device_to_stock': return `החזרת מכשיר #${i.device_id} (${i._t || ''}) למלאי`;
     case 'transfer_device': return `העברת מכשיר #${i.device_id} (${i._t || ''}) ללקוח ${i._to || (i.user_id < 0 ? proposals[-i.user_id - 1]?.input?.full_name : null) || `#${i.user_id}`}`;
-    case 'replace_device_hardware': return `החלפת החומרה של מכשיר #${i.device_id} (${i._t || ''}) ביחידה ${String(i.mac || '').toUpperCase()} מהמלאי${i.note ? ` — ${short(i.note)}` : ''}`;
+    case 'replace_device_hardware': return `החלפת החומרה של מכשיר #${i.device_id} (${i._t || ''}) ביחידה ${String(i.mac || '').toUpperCase()} מהמלאי${i.note ? ` — ${i.note}` : ''}`;
     case 'update_channel': {
       const parts = [];
       if (i.name !== undefined) parts.push(`שם חדש: ${i.name}`);
@@ -309,8 +312,8 @@ export function describeOfficeProposal(name, input, proposals = []) {
     }
     case 'update_schedule': return `${i.deleted === true ? 'מחיקת' : i.is_enabled === false ? 'השבתת' : 'הפעלת'} תזמון #${i.schedule_id}: ${i._t || ''}`;
     case 'update_ticket': return `פנייה #${i.ticket_id}: סטטוס ${STATUS_HE[i.status] || i.status}`;
-    case 'send_email': return `${i.to_all === true ? `אימייל לכל הלקוחות (${i.recipients ?? '?'} נמענים)` : `אימייל אל ${i._t || `לקוח #${i.user_id}`}`} — נושא: "${i.subject}"\n"${short(i.body, 600)}"`;
-    case 'send_whatsapp': return `וואטסאפ אל ${i._t ? `${i._t} ` : ''}${i.phone || ''}: "${short(i.text, 600)}"`;
+    case 'send_email': return `${i.to_all === true ? `אימייל לכל הלקוחות (${i.recipients ?? '?'} נמענים)` : `אימייל אל ${i._t || `לקוח #${i.user_id}`}`} — נושא: "${i.subject}"\n"${i.body}"`;
+    case 'send_whatsapp': return `וואטסאפ אל ${i._t ? `${i._t} ` : ''}${i.phone || ''}: "${i.text}"`;
     case 'call_customer': return `חיוג אל ${i._t || i.label ? `${i._t || short(i.label, 60)} ` : ''}${i.phone} — הטלפון שלכם יצלצל ראשון`;
     case 'open_lead_for_customer': return `כרטיס מכירות לחשבון הלקוח ${user(i.user_id)}`;
     case 'create_quote': return `הצעת מחיר ל${i._t || (i.lead_id < 0 ? proposals[-i.lead_id - 1]?.input?.name || proposals[-i.lead_id - 1]?.input?._t : null) || `ליד #${i.lead_id}`}: ${i.description}, ${ils(i.amount)} כולל מע״מ${i.valid_until ? `, בתוקף עד ${i.valid_until}` : ''}`;
@@ -320,13 +323,13 @@ export function describeOfficeProposal(name, input, proposals = []) {
       if (i.description !== undefined) parts.push(`תיאור: ${i.description}`);
       if (i.amount !== undefined) parts.push(`סכום: ${ils(i.amount)}`);
       if (i.valid_until !== undefined) parts.push(`בתוקף עד: ${i.valid_until || '—'}`);
-      if (i.notes !== undefined) parts.push(`הערה: ${short(i.notes) || '—'}`);
+      if (i.notes !== undefined) parts.push(`הערה: ${i.notes || '—'}`);
       return `הצעת מחיר #${i.quote_id} (${i._t || ''}): ${parts.join(', ') || '—'}`;
     }
     case 'send_quote': return `שליחת הצעת מחיר #${i.quote_id} (${i._t || ''}) ${VIA_HE[i.via] || i.via}${i.email ? ` אל ${i.email}` : ''}`;
     case 'approve_quote': return `אישור הצעת מחיר #${i.quote_id} (${i._t || ''}) ופתיחת הזמנה ממנה`;
     case 'order_pay_link': return `קישור תשלום בכרטיס להזמנה #${i.order_id}`;
-    case 'update_setting': return `שינוי הגדרת מערכת ${i.key}:\nעכשיו: "${short(i.old, 300)}"\nחדש: "${short(i.value, 300)}"`;
+    case 'update_setting': return `שינוי הגדרת מערכת ${i.key}:\nעכשיו: "${short(i.old, 300)}"\nחדש: "${i.value}"`;
     default: return null;
   }
 }
@@ -658,8 +661,9 @@ async function runOfficeTool(name, input, ctx) {
     }
     case 'send_whatsapp': {
       const phone = normalizePhone(String(input.phone || ''));
-      const text = String(input.text || '').trim().slice(0, 3000);
+      const text = String(input.text || '').trim();
       if (!phone || !text) throw new Error('מספר ונוסח נדרשים');
+      if (text.length > 3000) throw new Error('ההודעה ארוכה מדי לוואטסאפ');
       await assertWhatsappWindow(phone);
       const { sendText } = await import('../whatsapp/client.js');
       const r = await sendText({ phone, userId: input.user_id > 0 ? Number(input.user_id) : null, text, kind: 'admin_message' });

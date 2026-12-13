@@ -180,7 +180,7 @@ const MARK_HE = { read: 'סימון כנקראה', unread: 'סימון כלא נ
 export function describePersonalProposal(name, input) {
   const i = input || {};
   switch (name) {
-    case 'send_mail': return `${i.reply_to_uid != null ? `תשובה במייל ל${i._t ? `הודעה של ${i._t}` : `הודעה ${i.reply_to_uid}`}` : 'אימייל'} אל ${i.to}${i.cc ? ` (העתק: ${i.cc})` : ''}\nמאת: ${i._from || ''}\nנושא: "${i.subject}"\n"${short(i.body, 700)}"`;
+    case 'send_mail': return `${i.reply_to_uid != null ? `תשובה במייל ל${i._t ? `הודעה של ${i._t}` : `הודעה ${i.reply_to_uid}`}` : 'אימייל'} אל ${i.to}${i.cc ? ` (העתק: ${i.cc})` : ''}\nמאת: ${i._from || ''}\nנושא: "${i.subject}"\n"${i.body}"`;
     case 'mark_email': return `${MARK_HE[i.action] || i.action} — הודעת דואר ${i.uid}: ${i._t || ''}`;
     case 'save_note': return `לזכור: "${i.text}"`;
     case 'delete_note': return `מחיקת פתק #${i.note_id}: "${i._t || ''}"`;

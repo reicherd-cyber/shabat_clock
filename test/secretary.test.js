@@ -238,3 +238,16 @@ test('second review: panel-only settings, empty changes, and what a superadmin m
   assert.equal(hasChange('update_customer', { user_id: 7, notes: '' }), true); // clearing a field is a change
   assert.equal(hasChange('send_email', { subject: 'x' }), true);              // not an update tool
 });
+
+test('read-backs show the whole of what will be sent or written — nothing is cut before the confirm', async () => {
+  const { describeProposal } = await import('../src/services/secretary.js');
+  const tail = 'הסוף-שחייב-להופיע';
+  const long = `${'מילה '.repeat(400)}${tail}`; // ~2,000 characters
+  assert.ok(describeProposal('send_mail', { to: 'a@b.co', subject: 's', body: long, _from: 'x@y.z' }).endsWith(`${tail}"`));
+  assert.ok(describeProposal('send_email', { user_id: 7, _t: 'כהן <c@d.e>', subject: 's', body: long }).endsWith(`${tail}"`));
+  assert.ok(describeProposal('send_email', { to_all: true, recipients: 45, subject: 's', body: long }).endsWith(`${tail}"`));
+  assert.ok(describeProposal('send_whatsapp', { phone: '0521234567', text: long }).endsWith(`${tail}"`));
+  assert.ok(describeProposal('update_setting', { key: 'whatsapp.greeting', old: 'x', value: long }).endsWith(`${tail}"`));
+  assert.ok(describeProposal('update_customer', { user_id: 7, _t: 'כהן', notes: long }).includes(tail));
+  assert.ok(describeProposal('reply_to_ticket', { ticket_id: 12, body: long }).includes(tail));
+});

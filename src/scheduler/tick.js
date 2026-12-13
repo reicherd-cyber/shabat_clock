@@ -677,7 +677,30 @@ let lastZmanimDay = null;
 let running = false;
 let lastCatchUpAt = 0;
 let cardcomSweeping = false;
+// The secretary's timed reminders (services/secretaryPersonal.js) have a worker of
+// their own, apart from the device loop below, for two reasons:
+//  • a slow WhatsApp or email send must never hold the minute loop that commands
+//    devices (a tick skipped by the overrun guard is a backup nobody revisits);
+//  • it runs on EVERY server, the passive ones too: a reminder is sent by the
+//    server that took it (origin), so the dev server has to send its own.
+// One pass at a time; a pass still running when the next minute comes is left alone.
+let reminderTimer = null;
+let remindersRunning = false;
+function startReminderWorker() {
+  if (reminderTimer) return;
+  const pass = () => {
+    if (remindersRunning) return;
+    remindersRunning = true;
+    import('../services/secretaryPersonal.js')
+      .then(({ deliverDueReminders }) => deliverDueReminders())
+      .catch((e) => console.error('secretary reminders:', e))
+      .finally(() => { remindersRunning = false; });
+  };
+  setTimeout(() => { pass(); reminderTimer = setInterval(pass, 60000); reminderTimer.unref?.(); }, 60000 - (Date.now() % 60000)).unref?.();
+}
+
 export function startScheduler() {
+  startReminderWorker();
   if (timer) return;
   // Only the primary (production) commands devices: backups, retries, once-
   // auto-complete, local-job pushes. Staging and local dev share the DB and
@@ -724,11 +747,6 @@ export function startScheduler() {
           if ((await getSetting('alerts.last_digest_day', '')) !== today) await runAlertDigest(today);
         }
       } catch (e) { console.error('alert digest:', e); }
-      try {
-        // The secretary's timed reminders (services/secretaryPersonal.js): a WhatsApp to the admin when due.
-        const { deliverDueReminders } = await import('../services/secretaryPersonal.js');
-        await deliverDueReminders();
-      } catch (e) { console.error('secretary reminders:', e); }
       try {
         // Archive recent outbound-call recordings off Yemot's Trash to our disk.
         const { sweepCallRecordings } = await import('../services/callRecording.js');
