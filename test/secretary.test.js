@@ -324,3 +324,26 @@ test('support notice: the WhatsApp message a superadmin gets for an incoming tic
   // a long message is cut in the notice (the full text is in the inbox)
   assert.ok(ticketNotice({ id: 1, source: 'web', body: 'א'.repeat(2000) }).length < 700);
 });
+
+test('support notice by template: who gets which channel, and values Meta will accept', async () => {
+  const { noticeChannels } = await import('../src/services/supportNotify.js');
+  const { SUPPORT_TEMPLATE, templateParams, templateValue } = await import('../src/services/supportTemplate.js');
+  const now = Date.parse('2026-12-14T12:00:00Z');
+  const ago = (h) => new Date(now - h * 3600_000);
+  const T = 'zimna_support_alert';
+  assert.deepEqual(noticeChannels({ lastInboundAt: ago(1), hasPhone: true, hasEmail: true, template: T, now }), ['whatsapp', 'email']); // window open: the plain message
+  assert.deepEqual(noticeChannels({ lastInboundAt: ago(30), hasPhone: true, hasEmail: true, template: T, now }), ['template', 'email']);
+  assert.deepEqual(noticeChannels({ lastInboundAt: null, hasPhone: true, hasEmail: false, template: T, now }), ['template']);
+  assert.deepEqual(noticeChannels({ lastInboundAt: ago(30), hasPhone: true, hasEmail: true, template: '', now }), ['email']);          // not approved yet: as before
+  assert.deepEqual(noticeChannels({ lastInboundAt: ago(30), hasPhone: false, hasEmail: true, template: T, now }), ['email']);
+  // three variables in the body, three values, none of them empty or multi-line
+  const body = SUPPORT_TEMPLATE.components.find((c) => c.type === 'BODY');
+  assert.deepEqual(body.text.match(/\{\{\d\}\}/g), ['{{1}}', '{{2}}', '{{3}}']);
+  assert.equal(body.example.body_text[0].length, 3);
+  assert.ok(!/^\{\{|\}\}$/.test(body.text));                                   // Meta refuses a variable at either end
+  const p = templateParams({ id: 41, source: 'whatsapp', phone: '0521234567', user_name: 'משה כהן', body: 'שורה אחת\n\nשורה שנייה\t  עם    רווחים' });
+  assert.deepEqual(p, ['פנייה חדשה מספר 41 מוואטסאפ', 'משה כהן 0521234567', 'שורה אחת שורה שנייה עם רווחים']);
+  assert.deepEqual(templateParams({ id: 42, source: 'phone', phone: null, body: '', voicemail_hangup: 1 }), ['שיחה שנותקה מספר 42 מהטלפון', 'מספר חסוי', '—']);
+  assert.equal(templateParams({ id: 41, source: 'web', body: 'x' }, { reply: 'עדיין לא עובד' })[0], 'תשובה מהלקוח בפנייה מספר 41');
+  assert.equal(templateValue('א'.repeat(900), 400).length, 400);
+});

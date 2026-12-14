@@ -7,6 +7,9 @@
 // ticket came from. How: WhatsApp when it can arrive (the admin wrote to the line
 // in the last 24 hours — outside that window WhatsApp accepts a message and drops
 // it), otherwise the admin's email; see reminderChannels in secretaryPersonal.js.
+// Once Meta has approved the template (scripts/wa-template.mjs) and its name is in
+// the setting support.notify_template, an admin outside the 24-hour window gets
+// the notice on WhatsApp too, as a template message; email stays the last resort.
 // Switch: setting support.notify_whatsapp ('1' on, '0' off).
 //
 // Never throws and is never awaited by the caller: a ticket is saved whether or
@@ -15,7 +18,8 @@ import { env } from '../config/env.js';
 import { query } from '../db/pool.js';
 import { getSetting } from './settings.js';
 import { normalizePhone } from './phone.js';
-import { reminderChannels } from './secretaryPersonal.js';
+import { reminderChannels, WHATSAPP_WINDOW_MS } from './secretaryPersonal.js';
+import { templateParams } from './supportTemplate.js';
 
 const SOURCE_HE = { web: 'מהאתר', phone: 'מהטלפון', whatsapp: 'מוואטסאפ' };
 const TOPIC_HE = {
@@ -23,6 +27,16 @@ const TOPIC_HE = {
   order: 'מתעניין בהזמנה', order_status: 'הזמנה בתהליך', feature: 'בקשה לשיפור', agent: 'נציג', info: 'מידע', service_other: 'שירות — אחר', service: 'שירות',
 };
 const short = (v, n) => { const s = String(v ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n)}…` : s; };
+
+// How one admin is told, in order of trying. Inside the 24-hour window: the plain
+// WhatsApp message (free, and it can say more), then email. Outside it: the
+// approved template when there is one, then email; with neither a template nor an
+// email, the plain message anyway — it may still arrive and there is nothing else. Pure.
+export function noticeChannels({ lastInboundAt, hasPhone, hasEmail, template = '', now = Date.now() }) {
+  const open = Boolean(hasPhone) && lastInboundAt != null && now - new Date(lastInboundAt).getTime() < WHATSAPP_WINDOW_MS;
+  if (open || !hasPhone || !template) return reminderChannels({ lastInboundAt, hasPhone, hasEmail, now });
+  return ['template', ...(hasEmail ? ['email'] : [])];
+}
 
 // The message for one ticket (`reply` = the customer's new reply on it, if that is
 // what happened). `base` = the site's address, for the link to the inbox. Pure.
@@ -51,12 +65,17 @@ async function tell(messageId, reply) {
        FROM admins a WHERE a.role = 'superadmin' AND a.is_active = TRUE AND (a.phone IS NOT NULL OR a.email IS NOT NULL)`);
   const from = normalizePhone(t.phone);
   const text = ticketNotice(t, { reply, base: env.publicUrl });
+  const template = String(await getSetting('support.notify_template', '')).trim();
   let told = 0;
   for (const a of admins) {
     if (a.phone && from && normalizePhone(a.phone) === from) continue; // the admin's own test ticket
-    for (const ch of reminderChannels({ lastInboundAt: a.last_in, hasPhone: Boolean(a.phone), hasEmail: Boolean(a.email) })) {
+    for (const ch of noticeChannels({ lastInboundAt: a.last_in, hasPhone: Boolean(a.phone), hasEmail: Boolean(a.email), template })) {
       try {
-        if (ch === 'whatsapp') {
+        if (ch === 'template') {
+          const { sendTemplate } = await import('../whatsapp/client.js');
+          const s = await sendTemplate({ phone: a.phone, name: template, params: templateParams(t, { reply }), kind: 'ticket_alert', logBody: text });
+          if (!s?.ok) continue;
+        } else if (ch === 'whatsapp') {
           const { sendText } = await import('../whatsapp/client.js');
           const s = await sendText({ phone: a.phone, text, kind: 'ticket_alert' });
           if (!s?.ok) continue;

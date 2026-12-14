@@ -101,6 +101,18 @@ export function sendText({ phone, userId = null, text, kind = 'text', logBody = 
   return send({ phone, userId, kind, body: text, logBody, payload: { type: 'text', text: { body: text, preview_url: false } } });
 }
 
+// A message from a template Meta approved in advance — the only kind WhatsApp
+// delivers to someone who has not written to the line in the last 24 hours.
+// `params` fill the body's {{1}}, {{2}}… in order; `logBody` is what the chat log
+// keeps (the template's own wording lives on Meta, not here).
+export function sendTemplate({ phone, userId = null, name, language = 'he', params = [], kind = 'template', logBody = null }) {
+  const payload = {
+    type: 'template',
+    template: { name, language: { code: language }, components: params.length ? [{ type: 'body', parameters: params.map((text) => ({ type: 'text', text: String(text) })) }] : [] },
+  };
+  return send({ phone, userId, kind, body: logBody ?? `[תבנית ${name}] ${params.join(' | ')}`, payload });
+}
+
 // Up to 3 reply buttons (Meta's limit; titles ≤ 20 chars). The tap comes back
 // as an interactive.button_reply with the id.
 export function sendButtons({ phone, userId = null, text, buttons, kind = 'buttons' }) {
