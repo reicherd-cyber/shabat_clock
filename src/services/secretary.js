@@ -162,6 +162,21 @@ export async function loadHistory({ phone, excludeWaId }) {
   return historyToMessages(rows.reverse());
 }
 
+// Is this message part of a conversation already under way? True when the admin
+// wrote anything else in the last CONVERSATION_MIN minutes — not counting the steps
+// of getting in (the "מנהל" choice and the code), which come before every first question.
+export const CONVERSATION_MIN = 5;
+export async function midConversation({ phone, excludeWaId }) {
+  const [r] = await query(
+    `SELECT COUNT(*) AS n FROM whatsapp_messages
+      WHERE phone = ? AND direction = 'in' AND created_at >= UTC_TIMESTAMP() - INTERVAL ? MINUTE
+        AND (wa_message_id IS NULL OR wa_message_id <> ?)
+        AND kind <> 'button' AND body <> '[קוד אימות]' AND body NOT REGEXP '^(מנהל|#|1|2|לקוח)$'`,
+    [phone, CONVERSATION_MIN, excludeWaId || ''],
+  );
+  return Number(r?.n || 0) > 0;
+}
+
 // ── what the secretary can do ────────────────────────────────────────
 const S = (description, extra = {}) => ({ type: 'string', description, ...extra });
 const N = (description) => ({ type: 'number', description });
@@ -627,11 +642,18 @@ export async function secretaryTurn({ admin, phone, userId = null, text, exclude
   // model and its rules are not called at all. Anything else takes the path below.
   const findTool = (n) => TOOLS.find((t) => t.name === n);
   const isRead = (n) => READ_TOOLS.has(n);
-  const useShortcuts = shortcuts && !dryRun && history == null;
+  const shortcutsOn = shortcuts && !dryRun && history == null;
+  // "לא, התכוונתי…" right after a shortcut answered: that shortcut was wrong for
+  // these words — it is blocked for good, and this message goes to the full secretary.
+  if (shortcutsOn) await rejectLastShortcut({ phone, text: clean });
+  // A shortcut answers — and a plan is learned — only for the message that OPENS a
+  // conversation: nothing from the admin in the minutes before it. In the middle of
+  // one, the same words can mean something else ("מה פתוח?" after talking about
+  // quotes is not about orders), and only the full secretary reads what was said.
+  // It also costs little there: the expensive message is the first one, which finds
+  // the prompt cache cold; the ones that follow it are a few agorot each.
+  const useShortcuts = shortcutsOn && !(await midConversation({ phone, excludeWaId }));
   if (useShortcuts) {
-    // "לא, התכוונתי…" right after a shortcut answered: that shortcut was wrong for
-    // these words — it is blocked for good, and this message goes to the full secretary.
-    await rejectLastShortcut({ phone, text: clean });
     const fast = await tryShortcut({
       phone,
       text: clean, findTool, isRead, run: (n, i) => runRead(n, i, ctx),
