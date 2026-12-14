@@ -150,7 +150,11 @@ export function sumitPayment(method, amount, { reference = null, paidOn = null, 
   if (!type) throw errors.validation('אמצעי התשלום הזה אינו מוגדר להפקת חשבונית בסאמיט');
   const row = { Amount: round2(amount), Type: type };
   if (method === 'credit') {
-    row.Details_CreditCard = { Payments: Math.max(1, Number(numPayments) || 1) };
+    // The split is printed on the document ("סכום כל תשלום"): equal payments, the
+    // first one carrying the remainder of the rounding.
+    const n = Math.max(1, Number(numPayments) || 1);
+    const each = Math.floor((round2(amount) / n) * 100) / 100;
+    row.Details_CreditCard = { Payments: n, EachPayment: each, FirstPayment: round2(round2(amount) - each * (n - 1)) };
     if (last4) row.Details_CreditCard.Last4Digits = String(last4).slice(-4);
   } else if (method === 'transfer') {
     row.Details_BankTransfer = {};
@@ -163,6 +167,21 @@ export function sumitPayment(method, amount, { reference = null, paidOn = null, 
   return row;
 }
 
+// The closing block of a document, in the company's colours: the total in a highlighted
+// box (Sumit's templates print it as a plain row) and a thank-you line with the service
+// phone. Sumit keeps inline styles of this HTML as written (checked on the test
+// business, 12.2026). Pure.
+const money = (n) => round2(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+export function closingHtml(total, label) {
+  return [
+    '<table style="width:100%;border-collapse:collapse;margin-top:14px"><tr>',
+    `<td style="background:#55707a;color:#ffffff;font-weight:bold;font-size:16px;padding:10px 14px;text-align:center;width:28%">&#8362;${money(total)}</td>`,
+    `<td style="font-weight:bold;font-size:16px;padding:10px 14px;border-top:3px solid #2f4750">${label}</td>`,
+    '<td style="width:40%"></td></tr></table>',
+    '<p style="text-align:center;color:#55707a;font-size:13px;margin-top:26px"><b>תודה שבחרתם בזימנא</b><br>שירות לקוחות 04-3131481 · zimna.co.il</p>',
+  ].join('');
+}
+
 // The whole request of a tax invoice-receipt for one payment. `ref` is OUR reference
 // of this document — printed as its description line, and the one it is looked up by
 // if the answer is lost.
@@ -171,6 +190,7 @@ export function invoiceReceiptBody({ order, lead, amount, method, paidOn = null,
   const Details = { Type: SUMIT_DOC.invoiceReceipt, Customer: sumitCustomer(lead), Description: ref ? String(ref).slice(0, 100) : `הזמנה ${order.id}`, Language: 0 };
   if (paidOn && /^\d{4}-\d{2}-\d{2}/.test(String(paidOn))) Details.Date = String(paidOn).slice(0, 10);
   if (email) Details.SendByEmail = { EmailAddress: email, Original: true, SendAsPaymentRequest: false };
+  Details.ClosingTextHTML = closingHtml(amount, 'סה"כ שולם');
   return {
     Details, Items: sumitItems(order, amount), VATIncluded: true,
     Payments: [sumitPayment(method, amount, { reference, paidOn, last4: card?.last4, numPayments: card?.numPayments })],
@@ -179,7 +199,7 @@ export function invoiceReceiptBody({ order, lead, amount, method, paidOn = null,
 // The request of a proforma (חשבון עסקה). Never e-mailed by Sumit — the office sends
 // it when it chooses.
 export function proformaBody({ order, lead, due }) {
-  const Details = { Type: SUMIT_DOC.proforma, Customer: sumitCustomer(lead), Description: `הזמנה ${order.id}`, Language: 0 };
+  const Details = { Type: SUMIT_DOC.proforma, Customer: sumitCustomer(lead), Description: `הזמנה ${order.id}`, Language: 0, ClosingTextHTML: closingHtml(due, 'סה"כ לתשלום') };
   return { Details, Items: sumitProformaItems(order, due), VATIncluded: true };
 }
 

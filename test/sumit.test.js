@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 
 process.env.DATABASE_URL ||= 'mysql://u:p@localhost:3306/x';
 const {
-  sumitCustomer, sumitItems, sumitProformaItems, sumitPayment, invoiceReceiptBody, proformaBody, pickByRef,
+  sumitCustomer, sumitItems, sumitProformaItems, sumitPayment, invoiceReceiptBody, proformaBody, pickByRef, closingHtml,
   accountKind, modeProblem, sumitMode, sumitConfigured, SUMIT_TEST_DEALER, SUMIT_DOC,
 } = await import('../src/services/sumit.js');
 const { invoiceProvider } = await import('../src/services/invoiceProvider.js');
@@ -93,7 +93,10 @@ test('sumitPayment: Sumit payment type per method, with the card / transfer deta
   assert.deepEqual(sumitPayment('cash', 900), { Amount: 900, Type: 2 });
   const card = sumitPayment('credit', 6300, { last4: '4604', numPayments: 3 });
   assert.equal(card.Type, 5);
-  assert.deepEqual(card.Details_CreditCard, { Payments: 3, Last4Digits: '4604' });
+  assert.deepEqual(card.Details_CreditCard, { Payments: 3, EachPayment: 2100, FirstPayment: 2100, Last4Digits: '4604' });
+  const odd = sumitPayment('credit', 100, { numPayments: 3 }).Details_CreditCard;
+  assert.deepEqual([odd.FirstPayment, odd.EachPayment], [33.34, 33.33]); // the parts add up to the amount
+  assert.deepEqual(sumitPayment('credit', 900, {}).Details_CreditCard, { Payments: 1, EachPayment: 900, FirstPayment: 900 });
   const tr = sumitPayment('transfer', 500, { reference: '778899', paidOn: '2026-12-15' });
   assert.equal(tr.Type, 3);
   assert.deepEqual(tr.Details_BankTransfer, { Reference: '778899', DueDate: '2026-12-15' });
@@ -160,4 +163,14 @@ test('a card payment gets a real invoice only for a real charge; a real charge o
   assert.equal(cardInvoiceAction('test', 'live'), 'skip');
   assert.equal(cardInvoiceAction('live', 'test'), 'alert');
   assert.equal(cardInvoiceAction(null, 'live'), 'skip'); // unknown terminal mode is not a real charge
+});
+
+test('closingHtml: the total in a highlighted box, formatted as money, with the thank-you line', () => {
+  const h = closingHtml(5600, 'סה"כ שולם');
+  assert.match(h, /&#8362;5,600.00/);
+  assert.match(h, /סה"כ שולם/);
+  assert.match(h, /04-3131481/);
+  assert.match(closingHtml(762.5, 'x'), /&#8362;762.50/);
+  assert.match(invoiceReceiptBody({ order: ORDER, lead: LEAD, amount: 1000, method: 'cash' }).Details.ClosingTextHTML, /&#8362;1,000.00.*סה"כ שולם/);
+  assert.match(proformaBody({ order: ORDER, lead: LEAD, due: 600 }).Details.ClosingTextHTML, /&#8362;600.00.*סה"כ לתשלום/);
 });
