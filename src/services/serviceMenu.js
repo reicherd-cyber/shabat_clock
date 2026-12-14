@@ -86,6 +86,8 @@ export const realIo = {
         details ? JSON.stringify(details) : null, ctx.actor],
     );
     await logAction(ctx.actorObj, 'create', 'support_message', r.insertId, { after: { source: ctx.source, topic, via: 'menu' } }).catch(() => {});
+    // the superadmins hear about it on WhatsApp (services/supportNotify.js) — not awaited
+    import('./supportNotify.js').then((m) => m.notifyNewTicket(r.insertId)).catch(() => {});
     return r.insertId;
   },
   async lead({ ctx, name, city, channels, when }) {

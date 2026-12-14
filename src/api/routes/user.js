@@ -672,6 +672,8 @@ userRouter.post('/support/messages', supportMessageLimiter, async (req, res, nex
       [req.auth.userId, topic, body, transcript, actorStr(actorOf(req))],
     );
     await act(req, 'create', 'support_message', r.insertId, { topic });
+    // the superadmins hear about it on WhatsApp (services/supportNotify.js) — not awaited
+    import('../../services/supportNotify.js').then((m) => m.notifyNewTicket(r.insertId)).catch(() => {});
     res.status(201).json({ id: r.insertId });
   } catch (e) { next(e); }
 });
@@ -739,6 +741,8 @@ userRouter.post('/support/messages/:id/replies', async (req, res, next) => {
       await query("UPDATE support_messages SET status = 'new', updated_at = UTC_TIMESTAMP(), updated_by = ? WHERE id = ?", [actorStr(actorOf(req)), m.id]);
     }
     await act(req, 'reply', 'support_message', m.id, { reply_id: replyId });
+    // the superadmins hear about the customer's answer on WhatsApp — not awaited
+    import('../../services/supportNotify.js').then((s) => s.notifyTicketReply(m.id, body)).catch(() => {});
     res.status(201).json({ id: replyId });
   } catch (e) { next(e); }
 });

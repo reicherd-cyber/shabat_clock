@@ -38,6 +38,8 @@ export async function createPhoneTicket({ phone, callLogId, topic, yemotFile, hu
      VALUES (?, 'phone', ?, ?, ?, ?, ?, ?, 'ivr')`,
     [userId ?? null, phone || null, callLogId, topic, body, yemotFile, hungUp ? 1 : 0],
   );
+  // the superadmins hear about it on WhatsApp (services/supportNotify.js) — not awaited
+  import('./supportNotify.js').then((m) => m.notifyNewTicket(r.insertId)).catch(() => {});
   return r.insertId;
 }
 

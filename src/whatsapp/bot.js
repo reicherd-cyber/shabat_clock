@@ -160,6 +160,8 @@ async function openTicket({ phone, userId, text, footer = '' }) {
     [userId, phone, text],
   );
   await logAction({ type: 'whatsapp', id: userId }, 'create', 'support_message', ins.insertId, { after: { source: 'whatsapp', phone } });
+  // the superadmins hear about it on WhatsApp (services/supportNotify.js) — not awaited
+  import('../services/supportNotify.js').then((m) => m.notifyNewTicket(ins.insertId)).catch(() => {});
   await sendText({ phone, userId, text: `${await getText('whatsapp.handoff')}${footer}`, kind: 'handoff' });
 }
 

@@ -307,3 +307,20 @@ test('shortcut base: only a single read with fixed arguments is remembered, and 
   assert.deepEqual([row.conflicts, s.isActive(row)], [2, false]);                               // words that keep meaning different things
   assert.equal(s.planKey('list_support', { status: 'new', limit: 5 }), s.planKey('list_support', { limit: 5, status: 'new' }));
 });
+
+test('support notice: the WhatsApp message a superadmin gets for an incoming ticket', async () => {
+  const { ticketNotice } = await import('../src/services/supportNotify.js');
+  assert.equal(
+    ticketNotice({ id: 41, source: 'whatsapp', phone: '0521234567', topic: null, body: 'המכשיר לא מגיב מאתמול', user_name: 'משה כהן' }, { base: 'https://example.com/' }),
+    '📩 פנייה חדשה #41 מוואטסאפ — משה כהן (0521234567)\n"המכשיר לא מגיב מאתמול"\nלענות מכאן: "תענה לפנייה 41: …"\nhttps://example.com/admin/support');
+  // a hang-up on the phone line: its own mark, and the way back is a call
+  const hang = ticketNotice({ id: 42, source: 'phone', phone: '0533145928', topic: 'order_status', body: 'ניתק לפני שהשאיר הודעה מהמספר 0533145928', voicemail_hangup: 1 });
+  assert.match(hang, /^📵 פנייה חדשה #42 מהטלפון — 0533145928 · הזמנה בתהליך\n/);
+  assert.match(hang, /"תתקשר ל-0533145928"$/);
+  assert.match(ticketNotice({ id: 43, source: 'phone', phone: null, body: 'הודעה קולית' }), /מספר חסוי — אין לאן לחזור$/);
+  // the customer answered on an existing ticket: the reply is what is quoted
+  const re = ticketNotice({ id: 41, source: 'web', phone: null, body: 'הפנייה המקורית', user_name: 'משה כהן' }, { reply: 'עדיין לא עובד' });
+  assert.match(re, /^💬 תשובה מהלקוח בפנייה #41 — משה כהן\n"עדיין לא עובד"\n/);
+  // a long message is cut in the notice (the full text is in the inbox)
+  assert.ok(ticketNotice({ id: 1, source: 'web', body: 'א'.repeat(2000) }).length < 700);
+});
