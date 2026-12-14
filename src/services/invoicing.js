@@ -1,9 +1,19 @@
 // Customer documents — tax invoice-receipt and proforma — through whichever system
 // this server issues them with (services/invoiceProvider.js): Cardcom's documents
-// module, or Rivhit Online (the accounting software; then Cardcom only charges cards).
+// module, or SUMIT (the system the books are kept in; then Cardcom only charges cards).
 // Same functions and the same error contract either way, so the routes do not care:
-//   a refusal           → ApiError (nothing was issued)
-//   no / broken answer  → plain Error (the document MAY exist — never retry blindly)
+//   a refusal / nothing sent → ApiError (nothing was issued)
+//   no / broken answer       → plain Error (the document MAY exist — never retry blindly)
+//
+// Under Sumit the rules that keep the books honest live here:
+//  - every invoice carries OUR reference (docRef) and is looked up by it before a
+//    second attempt, because Sumit itself does not refuse a repeated request;
+//  - a failure BEFORE anything is sent is a refusal, never "may exist";
+//  - a card charged on a test terminal never gets a real invoice, and a real charge
+//    on a server whose Sumit is the test business raises an alert instead;
+//  - the invoice of a card payment is issued after the payment page was answered,
+//    not while Cardcom and the customer are waiting — and a sweep picks up whatever
+//    that background attempt left behind.
 import { query, withNamedLock } from '../db/pool.js';
 import { errors, ApiError } from '../config/errors.js';
 import { invoiceProvider, PROVIDER_HE } from './invoiceProvider.js';
@@ -11,7 +21,7 @@ import {
   orderWithLead, cardcomStatus, MANUAL_DOC_METHODS,
   createManualDocument as cardcomManualDocument, createProformaDocument as cardcomProformaDocument,
 } from './cardcom.js';
-import { rivhitConfigured, rivhitMode, rivhitIsDemo, rivhitInvoiceReceipt, rivhitProforma, RIVHIT_DOC_METHODS } from './rivhit.js';
+import { sumitConfigured, sumitMode, sumitInvoiceReceipt, sumitProforma, SUMIT_DOC_METHODS } from './sumit.js';
 
 // One invoice attempt at a time per ORDER, whoever starts it: the office recording a
 // payment with an invoice, the office issuing / retrying one later (api/routes/admin.js),
@@ -24,44 +34,63 @@ export const invoiceOrderLock = (orderId) => `crm_invoice_order_${Number(orderId
 // payment methods an invoice can be issued from the office.
 export async function docsStatus() {
   const provider = invoiceProvider();
-  if (provider === 'rivhit') {
-    return { provider, name: PROVIDER_HE.rivhit, configured: rivhitConfigured(), mode: rivhitMode(), methods: Object.keys(RIVHIT_DOC_METHODS) };
+  if (provider === 'sumit') {
+    return { provider, name: PROVIDER_HE.sumit, configured: sumitConfigured(), mode: sumitMode(), methods: Object.keys(SUMIT_DOC_METHODS) };
   }
   const c = await cardcomStatus();
   return { provider, name: PROVIDER_HE.cardcom, configured: c.configured, mode: c.mode, methods: Object.keys(MANUAL_DOC_METHODS) };
 }
-export const docMethods = () => (invoiceProvider() === 'rivhit' ? RIVHIT_DOC_METHODS : MANUAL_DOC_METHODS);
+export const docMethods = () => (invoiceProvider() === 'sumit' ? SUMIT_DOC_METHODS : MANUAL_DOC_METHODS);
 export const docsProviderName = () => PROVIDER_HE[invoiceProvider()];
 
-// A request key Rivhit performs only once. The demo company is shared and the dev
-// database restarts its ids every night, so there the key is unique per call.
-const requestRef = (kind, id) => (rivhitIsDemo() ? `zdemo-${kind}-${id}-${Date.now()}` : `zimna-${kind}-${id}`);
+// What is written on a payment row once its document exists.
+export const docColumns = (doc) => [doc.doc_type, doc.doc_number, doc.doc_url, doc.provider || 'cardcom', doc.ext_id || null];
+export const DOC_SET_SQL = 'doc_type = ?, doc_number = ?, doc_url = ?, doc_provider = ?, doc_ext_id = ?';
 
-// The card behind a payment recorded from a Cardcom page (for the receipt line).
-async function cardOf(paymentId) {
-  if (!paymentId) return null;
+// OUR reference of a payment's invoice, printed on the document and stored with it in
+// Sumit. Pure. The row's creation second is part of it: the dev database starts its
+// ids over every night, and an old document of "payment 12" must not be taken for
+// today's payment 12.
+export const docRef = (paymentId, createdEpoch) => `zimna-pay-${Number(paymentId)}-${Number(createdEpoch) || 0}`;
+
+// The payment row behind an invoice: its reference, and the card it was paid with.
+async function paymentFacts(paymentId) {
+  if (!paymentId) return { ref: null, card: null };
+  const [p] = await query('SELECT id, UNIX_TIMESTAMP(created_at) AS created FROM crm_payments WHERE id = ?', [Number(paymentId)]);
   const [t] = await query('SELECT last4, approval_number, num_payments FROM cardcom_transactions WHERE payment_id = ? ORDER BY id DESC LIMIT 1', [Number(paymentId)]);
-  return t ? { last4: t.last4, approval: t.approval_number, numPayments: t.num_payments } : null;
+  return {
+    ref: p ? docRef(p.id, p.created) : null,
+    card: t ? { last4: t.last4, approval: t.approval_number, numPayments: t.num_payments } : null,
+  };
 }
 
-// The invoice (tax invoice-receipt) of one payment. `paymentId` — when the payment row
-// already exists — makes a repeated request harmless on Rivhit.
-export async function createManualDocument({ orderId, amount, method, paidOn, reference = null, paymentId = null }) {
-  if (invoiceProvider() !== 'rivhit') return cardcomManualDocument({ orderId, amount, method, paidOn, reference });
-  if (!RIVHIT_DOC_METHODS[method]) throw errors.validation('חשבונית מופקת כאן רק למזומן, להעברה בנקאית, לביט או לכרטיס אשראי');
-  const found = await orderWithLead('o.id = ?', Number(orderId));
-  if (!found) throw errors.notFound();
-  return rivhitInvoiceReceipt({
-    order: found.order, lead: found.lead, amount, method, paidOn, reference,
-    card: method === 'credit' ? await cardOf(paymentId) : null,
-    requestRef: paymentId ? requestRef('pay', paymentId) : null,
-  });
+// The invoice (tax invoice-receipt) of one payment. Under Sumit, `paymentId` — the
+// payment row, which exists before its invoice — gives the document its reference;
+// `recover` says a previous attempt may already have issued it (Sumit is asked first).
+export async function createManualDocument({ orderId, amount, method, paidOn, reference = null, paymentId = null, recover = false }) {
+  if (invoiceProvider() !== 'sumit') return cardcomManualDocument({ orderId, amount, method, paidOn, reference });
+  let args;
+  try {
+    if (!SUMIT_DOC_METHODS[method]) throw errors.validation('חשבונית מופקת כאן רק למזומן, להעברה בנקאית, לביט או לכרטיס אשראי');
+    const found = await orderWithLead('o.id = ?', Number(orderId));
+    if (!found) throw errors.notFound();
+    const facts = await paymentFacts(paymentId);
+    args = {
+      order: found.order, lead: found.lead, amount, method, paidOn, reference,
+      card: method === 'credit' ? facts.card : null, ref: facts.ref, recover: Boolean(recover && facts.ref),
+    };
+  } catch (e) {
+    // Nothing has been sent to Sumit yet — so nothing can exist there.
+    if (e instanceof ApiError) throw e;
+    throw new ApiError(500, 'INVOICE_NOT_SENT', `החשבונית לא הופקה — שגיאה לפני הפנייה לסאמיט: ${e.message}`);
+  }
+  return sumitInvoiceReceipt(args);
 }
 
 // The proforma (חשבון עסקה) for an order's open balance — same result shape and the
 // same snapshot the route saves against, whoever issues it.
 export async function createProformaDocument({ orderId }) {
-  if (invoiceProvider() !== 'rivhit') return cardcomProformaDocument({ orderId });
+  if (invoiceProvider() !== 'sumit') return cardcomProformaDocument({ orderId });
   const found = await orderWithLead('o.id = ?', Number(orderId));
   if (!found) throw errors.notFound();
   const { order, lead, due } = found;
@@ -69,42 +98,71 @@ export async function createProformaDocument({ orderId }) {
   if (!(due > 0)) throw errors.validation('ההזמנה כבר שולמה במלואה — אין יתרה לחשבון עסקה');
   let doc;
   try {
-    doc = await rivhitProforma({ order, lead, due });
+    // A reference of this one attempt: a lost answer is looked up by it.
+    doc = await sumitProforma({ order, lead, due, ref: `zimna-prof-${order.id}-${Date.now()}` });
   } catch (e) {
     if (e instanceof ApiError) throw e;
-    console.error(`[rivhit] proforma outcome unknown for order ${order.id}: ${e.message}`);
-    throw new ApiError(502, 'CARDCOM_UNKNOWN', 'ריווחית לא ענתה ולא ידוע אם חשבון העסקה הופק. בדקו בריווחית לפני הפקה חוזרת.');
+    console.error(`[sumit] proforma outcome unknown for order ${order.id}: ${e.message}`);
+    throw new ApiError(502, 'CARDCOM_UNKNOWN', 'סאמיט לא ענתה ולא ידוע אם חשבון העסקה הופק. בדקו בסאמיט לפני הפקה חוזרת.');
   }
   return { ...doc, snapshot: { description: order.description, amount: order.amount, items: order.items ?? null, billing: order.billing ?? null } };
 }
 
+// ── the invoice of a card payment (Cardcom charged, Sumit issues) ────────────────
+
+// Pure: what to do about the invoice of a card payment, from the mode of the terminal
+// that charged it and the mode of this server's Sumit.
+//   'issue' — both real, or both test
+//   'skip'  — a test charge on a server with the real Sumit: no real invoice, ever
+//   'alert' — a REAL charge on a server whose Sumit is the test business
+export function cardInvoiceAction(txMode, sumitModeNow) {
+  const tx = txMode === 'live' ? 'live' : 'test';
+  if (tx === sumitModeNow) return 'issue';
+  return tx === 'test' ? 'skip' : 'alert';
+}
+
 // A card payment was recorded from a Cardcom page while documents are issued by
-// Rivhit: Cardcom only charged, so the invoice-receipt is issued here, once. Called
-// right after the payment is written; any failure leaves the payment in place (the
-// money WAS taken) and tells the office — the invoice can then be issued from the
-// order card. Returns { doc_number, doc_url } or null.
-export async function issueCardDocument(paymentId) {
-  if (invoiceProvider() !== 'rivhit' || !rivhitConfigured()) return null;
+// Sumit: Cardcom only charged, so the invoice-receipt is issued here, once. Any
+// failure leaves the payment in place (the money WAS taken) and throws — the caller
+// tells the office, and the invoice can then be issued from the order card.
+// `recover`: take over a row a previous attempt left as "may exist" (Sumit is asked
+// for the document first). Returns { doc_number, doc_url } or null (nothing to do).
+export async function issueCardDocument(paymentId, { recover = false } = {}) {
+  if (invoiceProvider() !== 'sumit') return null;
   const id = Number(paymentId);
-  const [own] = await query('SELECT order_id FROM crm_payments WHERE id = ? AND deleted_at IS NULL', [id]);
+  const [own] = await query(
+    `SELECT p.order_id, (SELECT t.mode FROM cardcom_transactions t WHERE t.payment_id = p.id ORDER BY t.id DESC LIMIT 1) AS tx_mode
+       FROM crm_payments p WHERE p.id = ? AND p.deleted_at IS NULL`, [id]);
   if (!own) return null;
+  // Not configured is NOT "nothing to do": a card was charged and no invoice can be issued.
+  if (!sumitConfigured()) throw new Error('הפקת המסמכים מוגדרת לסאמיט אבל פרטי החיבור חסרים בשרת (SUMIT_COMPANY_ID / SUMIT_API_KEY)');
+  const action = cardInvoiceAction(own.tx_mode, sumitMode());
+  if (action === 'skip') {
+    console.log(`[invoice] card payment ${id} was a TEST charge — no invoice on the real Sumit business`);
+    return null;
+  }
+  if (action === 'alert') throw new Error('חיוב אמיתי בכרטיס, אבל סאמיט בשרת הזה היא עסק בדיקות — לא הופקה חשבונית');
   // The same lock the office's "issue invoice" / retry takes — one attempt at a time per order.
   // Waits for it: the office may be issuing another invoice of this order right now.
   const r = await withNamedLock(invoiceOrderLock(own.order_id), 30, async () => {
     const [p] = await query("SELECT id, order_id, amount, method, DATE_FORMAT(paid_on, '%Y-%m-%d') AS paid_on, doc_type, doc_number FROM crm_payments WHERE id = ? AND deleted_at IS NULL", [id]);
-    if (!p || p.doc_number || p.doc_type) return null;
-    const claim = await query("UPDATE crm_payments SET doc_type = 'issuing' WHERE id = ? AND doc_type IS NULL AND doc_number IS NULL", [id]);
-    if (!claim.affectedRows) return null;
+    if (!p || p.doc_number) return null;
+    const stuck = p.doc_type === 'issuing';
+    if (p.doc_type && !(stuck && recover)) return null;
+    if (!stuck) {
+      const claim = await query("UPDATE crm_payments SET doc_type = 'issuing' WHERE id = ? AND doc_type IS NULL AND doc_number IS NULL", [id]);
+      if (!claim.affectedRows) return null;
+    }
     let doc;
     try {
-      doc = await createManualDocument({ orderId: p.order_id, amount: Number(p.amount), method: 'credit', paidOn: p.paid_on, paymentId: id });
+      doc = await createManualDocument({ orderId: p.order_id, amount: Number(p.amount), method: 'credit', paidOn: p.paid_on, paymentId: id, recover: stuck });
     } catch (e) {
-      // Refused → nothing exists: release the claim so the office can issue it. No
+      // Refused / never sent → nothing exists: release the claim so it can be issued. No
       // answer → it may exist: keep the claim ("חשבונית לא הושלמה" on the order card).
       if (e instanceof ApiError) await query("UPDATE crm_payments SET doc_type = NULL WHERE id = ? AND doc_type = 'issuing'", [id]).catch(() => {});
       throw e;
     }
-    await query('UPDATE crm_payments SET doc_type = ?, doc_number = ?, doc_url = ? WHERE id = ?', [doc.doc_type, doc.doc_number, doc.doc_url, id]);
+    await query(`UPDATE crm_payments SET ${DOC_SET_SQL} WHERE id = ?`, [...docColumns(doc), id]);
     await query('UPDATE cardcom_transactions SET doc_type = ?, doc_number = ?, doc_url = ? WHERE payment_id = ?', [doc.doc_type, doc.doc_number, doc.doc_url, id]).catch(() => {});
     return doc;
   });
@@ -112,4 +170,51 @@ export async function issueCardDocument(paymentId) {
   // caller must hear it (its "invoice missing" alert), never a quiet "nothing to do".
   if (!r.locked) throw new Error(`invoice lock of order ${own.order_id} busy — no invoice issued for card payment ${id}`);
   return r.value;
+}
+
+// How many times this process has tried each card payment's invoice — a payment Sumit
+// keeps refusing is not asked about every few minutes for two days (calls are metered).
+const attempts = new Map();
+const MAX_ATTEMPTS = 3;
+
+// issueCardDocument for callers that must not wait and must not fail (the Cardcom
+// webhook, the customer's return page, the sweep): never throws; a failure is logged
+// and the office is told once per payment.
+export async function issueCardDocumentSoon(paymentId, { orderId = null, amount = null, test = false, recover = false } = {}) {
+  const id = Number(paymentId);
+  attempts.set(id, (attempts.get(id) || 0) + 1);
+  try {
+    return await issueCardDocument(id, { recover });
+  } catch (e) {
+    console.error(`[invoice] card payment ${id}${orderId ? ` (order ${orderId})` : ''} has NO invoice: ${e.message}`);
+    try {
+      const m = await import('../monitor/health.js');
+      await m.alertAdmins(`invoice_missing:${id}`, `תשלום בכרטיס ללא חשבונית${orderId ? ` — הזמנה ${orderId}` : ''}`,
+        `התקבל תשלום בכרטיס${amount != null ? ` על סך ₪${amount}` : ''}${orderId ? ` בהזמנה ${orderId}` : ''}, אבל הפקת החשבונית נכשלה:\n${e.message}\n\nהתשלום נרשם. יש להפיק את החשבונית מכרטיס ההזמנה (״הפק חשבונית״), אחרי בדיקה בסאמיט שלא הופקה כבר.${test ? '\n(סביבת בדיקות)' : ''}`);
+    } catch (e2) { console.error('[invoice] missing-invoice alert:', e2.message); }
+    return null;
+  }
+}
+
+// Card payments of the last two days that still have no invoice — the background
+// attempt died with the process, was refused, or got no answer. Runs from the minute
+// loop's Cardcom sweep, at most every 10 minutes, a few rows at a time.
+let lastSweepAt = 0;
+export async function sweepCardInvoices({ everyMs = 10 * 60_000, now = Date.now() } = {}) {
+  if (invoiceProvider() !== 'sumit' || !sumitConfigured()) return;
+  if (now - lastSweepAt < everyMs) return;
+  lastSweepAt = now;
+  const rows = await query(
+    `SELECT p.id, p.order_id, p.amount, t.mode
+       FROM crm_payments p JOIN cardcom_transactions t ON t.payment_id = p.id
+      WHERE p.deleted_at IS NULL AND p.method = 'credit' AND p.doc_number IS NULL
+        AND (p.doc_type IS NULL OR p.doc_type = 'issuing')
+        AND p.created_at < UTC_TIMESTAMP() - INTERVAL 3 MINUTE
+        AND p.created_at > UTC_TIMESTAMP() - INTERVAL 2 DAY
+      ORDER BY p.id LIMIT 5`);
+  for (const r of rows) {
+    if ((attempts.get(Number(r.id)) || 0) >= MAX_ATTEMPTS) continue;
+    if (cardInvoiceAction(r.mode, sumitMode()) === 'skip') continue;
+    await issueCardDocumentSoon(r.id, { orderId: r.order_id, amount: Number(r.amount), test: r.mode === 'test', recover: true });
+  }
 }

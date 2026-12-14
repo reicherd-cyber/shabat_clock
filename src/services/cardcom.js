@@ -165,7 +165,7 @@ export async function cardcomStatus() {
 }
 
 // SUSPENDED (owner's decision, 2026-12-10): paying by card is switched off on the
-// LIVE terminal (production) until the Rivhit accounting work is finished — no card
+// LIVE terminal (production) until the accounting work (now on Sumit) is finished — no card
 // option for customers, no pay links from the office, no new payment pages. A server
 // in TEST mode (dev) keeps it, so the flow can still be tested there. Payments already
 // in flight are still verified and recorded (settle / webhook), and Cardcom documents
@@ -258,7 +258,7 @@ async function openPaymentPage({ payToken, baseUrl, actor = null, fresh = false 
     WebHookUrl: `${baseUrl}/api/v1/cardcom/webhook?t=${txId}`,
     ProductName: String(order.description || `הזמנה ${order.id}`).slice(0, 100),
     // Cardcom issues the invoice with the charge — unless documents are issued by the
-    // accounting software (Rivhit): then this is a charge only, and the invoice-receipt
+    // accounting system (Sumit): then this is a charge only, and the invoice-receipt
     // is issued right after the payment is recorded (settle → invoicing.issueCardDocument).
     ...(invoiceProvider() === 'cardcom' ? { Document: documentFor(lead, productsFor(order, due)) } : {}),
     // The customer picks the number of payments on Cardcom's page, up to this many.
@@ -303,7 +303,11 @@ export async function settle(txId) {
     await query("UPDATE cardcom_transactions SET status = 'failed', response_code = ?, response_desc = ?, updated_at = UTC_TIMESTAMP() WHERE id = ? AND status IN ('pending','failed')", [code, desc, tx.id]);
     return { status };
   }
-  const f = paidFields(result);
+  const paid = paidFields(result);
+  // When another system issues the documents (Sumit), the page was a charge only: a
+  // document TYPE echoed by Cardcom with no document behind it must not be written on
+  // the payment — it would read as "already has an invoice" and none would be issued.
+  const f = invoiceProvider() === 'cardcom' || paid.doc_number ? paid : { ...paid, doc_type: null, doc_number: null, doc_url: null };
   // What the card was REALLY charged — normally exactly what we asked for.
   const other = status === 'paid_other';
   const charged = other ? round2(result.TranzactionInfo.Amount) : round2(tx.amount);
@@ -351,21 +355,16 @@ export async function settle(txId) {
         `בהזמנה ${tx.order_id} התקבל תשלום בכרטיס על סך ₪${charged}, אבל היתרה לתשלום הייתה ₪${done.dueBefore}.\nכנראה הלקוח שילם פעמיים (שני דפי תשלום). יש לבדוק ולזכות בקארדקום.${tx.mode === 'test' ? '\n(סביבת בדיקות)' : ''}`))
       .catch((e) => console.error('[cardcom] overpaid alert:', e.message));
   }
-  let docUrl = f.doc_url;
-  if (invoiceProvider() !== 'cardcom') {
-    try {
-      const { issueCardDocument } = await import('./invoicing.js');
-      const doc = await issueCardDocument(done.payment_id);
-      if (doc?.doc_url) docUrl = doc.doc_url;
-    } catch (e) {
-      console.error(`[invoice] card payment ${done.payment_id} (order ${tx.order_id}) has NO invoice: ${e.message}`);
-      import('../monitor/health.js')
-        .then((m) => m.alertAdmins(`invoice_missing:${done.payment_id}`, `תשלום בכרטיס ללא חשבונית — הזמנה ${tx.order_id}`,
-          `התקבל תשלום בכרטיס על סך ₪${charged} בהזמנה ${tx.order_id}, אבל הפקת החשבונית נכשלה:\n${e.message}\n\nהתשלום נרשם. יש להפיק את החשבונית מכרטיס ההזמנה (״הפק חשבונית״), אחרי בדיקה שלא הופקה כבר.${tx.mode === 'test' ? '\n(סביבת בדיקות)' : ''}`))
-        .catch((e2) => console.error('[invoice] missing-invoice alert:', e2.message));
-    }
+  if (invoiceProvider() !== 'cardcom' && !f.doc_number) {
+    // NOT awaited: the invoice is issued by another system (lock wait + its own call
+    // can take most of a minute) and neither Cardcom's webhook nor the customer's
+    // return page waits for it. It tells the office itself if it fails, and the sweep
+    // below picks up whatever a restart cut short. The customer gets the invoice by email.
+    import('./invoicing.js')
+      .then((m) => m.issueCardDocumentSoon(done.payment_id, { orderId: tx.order_id, amount: charged, test: tx.mode === 'test' }))
+      .catch((e) => console.error(`[invoice] card payment ${done.payment_id}: ${e.message}`));
   }
-  return { status: 'paid', payment_id: done.payment_id, doc_url: docUrl };
+  return { status: 'paid', payment_id: done.payment_id, doc_url: f.doc_url };
 }
 
 // Catch payments whose webhook never arrived, and pages that failed once and were
@@ -385,6 +384,10 @@ export async function sweepPending({ budgetMs = 40_000 } = {}) {
   for (const r of rows) {
     if (Date.now() > until) break;
     try { await settle(r.id); } catch (e) { console.warn(`[cardcom] sweep tx ${r.id}: ${e.message}`); }
+  }
+  // Card payments still waiting for the invoice another system issues (it paces itself).
+  if (invoiceProvider() !== 'cardcom') {
+    try { const { sweepCardInvoices } = await import('./invoicing.js'); await sweepCardInvoices(); } catch (e) { console.warn(`[invoice] sweep: ${e.message}`); }
   }
 }
 

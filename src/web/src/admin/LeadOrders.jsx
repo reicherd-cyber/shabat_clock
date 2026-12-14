@@ -63,7 +63,7 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
   };
   // An invoice can be issued here for cash and bank transfer (a card pays through the pay link).
   // Documents (invoice, proforma) are issued by Cardcom or by the accounting software
-  // (Rivhit) — the server says which, whether it is usable, and for which payment methods.
+  // (Sumit) — the server says which, whether it is usable, and for which payment methods.
   const docs = cardcom.docs || { provider: 'cardcom', name: 'קארדקום', configured: cardcom.configured, mode: cardcom.mode, methods: ['cash', 'transfer', 'bit'] };
   const canInvoice = (m) => docs.configured && docs.methods.includes(m);
   // Send an existing document to the customer: { doc: { title, what, number, url, endpoint }, email, sent, copied }

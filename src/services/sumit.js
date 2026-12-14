@@ -1,0 +1,255 @@
+// SUMIT (app.sumit.co.il) — the system the company's invoices and books are kept in.
+// Every customer document issued here is issued BY Sumit; Cardcom only charges cards.
+// API: POST https://api.sumit.co.il/<path>/ with a JSON body carrying
+// Credentials { CompanyID, APIKey }; every answer is HTTP 200 with
+// { Status (0 ok, 1 business error, 2 technical error), UserErrorMessage, Data }.
+// Spec: https://app.sumit.co.il/swagger/v1/swagger.json (read 2026-12-15).
+//
+// Two things Sumit does NOT do for us, and this module therefore does itself:
+//  - it has no "perform this request once" key: ExternalReference is only printed and
+//    stored. A document whose answer was lost is found again by that reference
+//    (sumitFindByRef) before anything is issued a second time;
+//  - a key says nothing about whether its business is the real one. The business is
+//    asked once (sumitAccount) and must be the kind this server says it uses
+//    (SUMIT_MODE): a dev server holding the real key, or production holding the test
+//    key, issues nothing.
+import { errors, ApiError } from '../config/errors.js';
+import { productsFor } from './cardcom.js';
+
+const BASE = 'https://api.sumit.co.il';
+// Every Sumit test business ("תצורת בדיקות") carries this fictitious dealer number.
+export const SUMIT_TEST_DEALER = '999999998';
+export const SUMIT_DOC = { invoiceReceipt: 1, proforma: 3 }; // Details.Type
+const PAY = { cash: 2, transfer: 3, credit: 5, bit: 6 }; // Payments[].Type
+// Payment methods an invoice can be issued for here.
+export const SUMIT_DOC_METHODS = { cash: 'מזומן', transfer: 'העברה בנקאית', bit: 'ביט', credit: 'כרטיס אשראי' };
+
+const round2 = (n) => Math.round(Number(n) * 100) / 100;
+const creds = (env = process.env) => ({ CompanyID: Number(String(env.SUMIT_COMPANY_ID || '').trim()) || 0, APIKey: String(env.SUMIT_API_KEY || '').trim() });
+export const sumitConfigured = (env = process.env) => { const c = creds(env); return Boolean(c.CompanyID && c.APIKey); };
+// What this server SAYS its Sumit business is. Only the exact word "live" means the real one.
+export const sumitMode = (env = process.env) => (String(env.SUMIT_MODE || '').trim().toLowerCase() === 'live' ? 'live' : 'test');
+
+// "Nothing was sent to Sumit" — a refusal as far as the callers are concerned (they
+// release their claim / record nothing), unlike a request that left and got no answer.
+const notSent = (msg) => errors.validation(msg);
+
+// One API call. A refusal (Status ≠ 0) is a validation error carrying Sumit's own
+// message — nothing was done. No answer / a broken answer is a plain Error: the
+// request may have been carried out, so callers must treat the outcome as unknown.
+export async function sumit(path, body = {}, { timeoutMs = 25_000 } = {}) {
+  if (!sumitConfigured()) throw notSent('סאמיט לא מוגדרת בשרת (חסרים SUMIT_COMPANY_ID / SUMIT_API_KEY)');
+  let res;
+  try {
+    res = await fetch(BASE + path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ Credentials: creds(), ...body }), signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (e) {
+    throw new Error(`Sumit ${path}: no answer (${e.name || 'error'}: ${e.message})`);
+  }
+  const j = await res.json().catch(() => null);
+  if (!j || typeof j.Status !== 'number') throw new Error(`Sumit ${path}: HTTP ${res.status}, unreadable answer`);
+  if (j.Status !== 0) throw errors.validation(`סאמיט דחתה את הבקשה: ${j.UserErrorMessage || j.TechnicalErrorDetails || `Status ${j.Status}`}`);
+  return j.Data ?? {};
+}
+
+// ── which business is behind the key ──────────────────────────────────────────
+
+// Pure: the kind of business from its own details.
+export function accountKind(company) {
+  const dealer = String(company?.CorporateNumber || '').replace(/\D/g, '');
+  return dealer === SUMIT_TEST_DEALER || /בדיקות/.test(String(company?.Name || '')) ? 'test' : 'live';
+}
+// Pure: may this server issue documents? Only when the business really is what the
+// server says it is.
+export function modeProblem(declared, actual) {
+  if (declared === actual) return null;
+  return declared === 'live'
+    ? 'השרת מוגדר לסאמיט אמיתית (SUMIT_MODE=live) אבל המפתח שייך לעסק בדיקות — לא מופקים מסמכים'
+    : 'המפתח של סאמיט בשרת הזה שייך לעסק האמיתי, והשרת אינו מוגדר כשרת אמיתי (SUMIT_MODE=live) — לא מופקים מסמכים';
+}
+
+let account = null; // { key, kind } — asked once per process and per key
+export async function sumitAccount() {
+  const c = creds();
+  const key = `${c.CompanyID}:${c.APIKey.slice(-6)}`;
+  if (account?.key === key) return account;
+  let data;
+  try {
+    data = await sumit('/website/companies/getdetails/', {}, { timeoutMs: 15_000 });
+  } catch (e) {
+    // Nothing was issued by this question, whatever went wrong with it.
+    throw notSent(`לא ניתן לאמת את חשבון סאמיט לפני ההפקה: ${e.message}`);
+  }
+  account = { key, kind: accountKind(data.Company), name: data.Company?.Name || '' };
+  return account;
+}
+export const _resetSumitAccount = () => { account = null; };
+
+// Refuses (nothing sent) unless the business matches the declared mode. Returns the mode.
+export async function sumitGuard() {
+  const declared = sumitMode();
+  const { kind } = await sumitAccount();
+  const bad = modeProblem(declared, kind);
+  if (bad) throw notSent(bad);
+  return declared;
+}
+
+// ── pure builders (unit-tested) ───────────────────────────────────────────────
+
+// A short stable fingerprint of who the invoice is made out to.
+function partyHash(name, taxId) {
+  const s = `${String(name || '').trim().replace(/\s+/g, ' ')}|${String(taxId || '').replace(/\D/g, '')}`;
+  let h = 2166136261;
+  for (const ch of s) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619) >>> 0; }
+  return h.toString(36);
+}
+
+// The customer on the document. Matched in Sumit by OUR key and created on first use.
+// The key carries the sales card AND the name + ח.פ. the invoice is made out to: an
+// order billed to other details than last time gets its own customer card in Sumit,
+// so a document is never printed with an older name of the same sales card.
+export function sumitCustomer(lead) {
+  const name = String(lead?.name || 'לקוח').slice(0, 100);
+  const taxId = String(lead?.tax_id || '').replace(/\D/g, '').slice(0, 9);
+  const c = { ExternalIdentifier: `Z${lead?.id ?? 0}-${partyHash(name, taxId)}`, SearchMode: 2, Name: name };
+  if (taxId) c.CompanyNumber = taxId;
+  const phone = String(lead?.phone || '').split(',')[0].replace(/[^\d+]/g, '');
+  if (phone) c.Phone = phone.slice(0, 15);
+  const email = String(lead?.email || '').trim();
+  if (email) c.EmailAddress = email;
+  if (lead?.city) c.City = String(lead.city).slice(0, 50);
+  if (lead?.address) c.Address = String(lead.address).slice(0, 100);
+  return c;
+}
+
+// Document lines for `amount` of `order` — the same lines an invoice has always had
+// here (whole order → the catalog lines, part → one on-account line). Prices are
+// gross: the document is sent with VATIncluded.
+export function sumitItems(order, amount) {
+  return productsFor(order, amount).map((p) => ({
+    Item: { Name: String(p.Description).slice(0, 250), SearchMode: 1 }, // 1 = never matched to a catalog item
+    Quantity: p.Quantity, UnitPrice: round2(p.UnitCost),
+  }));
+}
+// The lines of a proforma for what is still due: whole order → its lines; part
+// already paid → one line for the balance.
+export function sumitProformaItems(order, due) {
+  const amt = round2(due);
+  if (Math.abs(amt - round2(order.amount)) < 0.005) return sumitItems(order, amt);
+  const what = String(order.description || '').slice(0, 180);
+  return [{ Item: { Name: `יתרה לתשלום על הזמנה ${order.id}${what ? ` — ${what}` : ''}`.slice(0, 250), SearchMode: 1 }, Quantity: 1, UnitPrice: amt }];
+}
+
+// How the money came in, as a Sumit payment row.
+export function sumitPayment(method, amount, { reference = null, paidOn = null, last4 = null, numPayments = 1 } = {}) {
+  const type = PAY[method];
+  if (!type) throw errors.validation('אמצעי התשלום הזה אינו מוגדר להפקת חשבונית בסאמיט');
+  const row = { Amount: round2(amount), Type: type };
+  if (method === 'credit') {
+    row.Details_CreditCard = { Payments: Math.max(1, Number(numPayments) || 1) };
+    if (last4) row.Details_CreditCard.Last4Digits = String(last4).slice(-4);
+  } else if (method === 'transfer') {
+    row.Details_BankTransfer = {};
+    const ref = String(reference || '').trim().slice(0, 30);
+    if (ref) row.Details_BankTransfer.Reference = ref;
+    if (paidOn) row.Details_BankTransfer.DueDate = String(paidOn).slice(0, 10);
+  } else if (method === 'bit') {
+    row.Details_Digital = { Type: 'Bit' };
+  }
+  return row;
+}
+
+// The whole request of a tax invoice-receipt for one payment. `ref` is OUR reference
+// of this document — the one it is looked up by if the answer is lost.
+export function invoiceReceiptBody({ order, lead, amount, method, paidOn = null, reference = null, card = null, ref = null }) {
+  const email = String(lead?.email || '').trim();
+  const Details = { Type: SUMIT_DOC.invoiceReceipt, Customer: sumitCustomer(lead), Description: `הזמנה ${order.id}`, Language: 0 };
+  if (paidOn && /^\d{4}-\d{2}-\d{2}/.test(String(paidOn))) Details.Date = String(paidOn).slice(0, 10);
+  if (ref) Details.ExternalReference = String(ref).slice(0, 60);
+  if (email) Details.SendByEmail = { EmailAddress: email, Original: true, SendAsPaymentRequest: false };
+  return {
+    Details, Items: sumitItems(order, amount), VATIncluded: true,
+    Payments: [sumitPayment(method, amount, { reference, paidOn, last4: card?.last4, numPayments: card?.numPayments })],
+  };
+}
+// The request of a proforma (חשבון עסקה). Never e-mailed by Sumit — the office sends
+// it when it chooses.
+export function proformaBody({ order, lead, due, ref = null }) {
+  const Details = { Type: SUMIT_DOC.proforma, Customer: sumitCustomer(lead), Description: `הזמנה ${order.id}`, Language: 0 };
+  if (ref) Details.ExternalReference = String(ref).slice(0, 60);
+  return { Details, Items: sumitProformaItems(order, due), VATIncluded: true };
+}
+
+// Pure: of the documents Sumit listed, the one that carries our reference.
+export function pickByRef(documents, ref) {
+  const hits = (documents || []).filter((d) => d && !d.IsDraft && String(d.ExternalReference || '') === String(ref) && d.DocumentNumber);
+  return hits.length ? hits[hits.length - 1] : null;
+}
+
+// ── documents ─────────────────────────────────────────────────────────────────
+const DOC_TYPE_NAME = { [SUMIT_DOC.invoiceReceipt]: 'TaxInvoiceAndReceipt', [SUMIT_DOC.proforma]: 'ProformaInvoice' };
+const result = (d, type, mode) => ({
+  doc_type: DOC_TYPE_NAME[type], doc_number: Number(d.DocumentNumber) || null, doc_url: d.DocumentDownloadURL || null,
+  mode, provider: 'sumit', ext_id: Number(d.DocumentID) || null,
+});
+
+// Is there already a document of this type carrying our reference? Looks at the
+// documents dated `dates` (the document's own date, and today — Sumit may have moved
+// a date it did not accept). Returns the document's result, or null when none is
+// listed. Throws like sumit(): a refusal → validation, no answer → plain Error.
+export async function sumitFindByRef(type, ref, dates, mode = sumitMode()) {
+  const days = [...new Set((dates || []).filter(Boolean).map((d) => String(d).slice(0, 10)))].sort();
+  if (!ref || !days.length) return null;
+  const all = [];
+  for (let start = 0, more = true; more && start < 5000; start += 1000) {
+    const data = await sumit('/accounting/documents/list/', {
+      DocumentTypes: [type], DateFrom: days[0], DateTo: days[days.length - 1], IncludeDrafts: false,
+      Paging: { StartIndex: start, PageSize: 1000 },
+    });
+    all.push(...(data.Documents || []));
+    more = Boolean(data.HasNextPage);
+  }
+  const hit = pickByRef(all, ref);
+  return hit ? result(hit, type, mode) : null;
+}
+
+const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' });
+
+// Issue one document. With `ref`:
+//  - `recover` (a previous attempt may have issued it): Sumit is asked first, and the
+//    existing document is returned instead of a second one;
+//  - when the request leaves and no answer comes back, Sumit is asked once whether the
+//    document exists — found → it is returned as if the answer had arrived; not found
+//    → the plain "outcome unknown" Error stays (the request may still be in the works).
+async function issue(type, body, { ref = null, recover = false } = {}) {
+  const mode = await sumitGuard();
+  const dates = [body.Details.Date, today()];
+  if (ref && recover) {
+    let had;
+    // Whatever stops this question, the earlier attempt's document may still exist:
+    // never a "refusal" (which would let the caller issue again without knowing).
+    try { had = await sumitFindByRef(type, ref, dates, mode); } catch (e) { throw new Error(`Sumit: could not check for an existing document (${e.message})`); }
+    if (had) return { ...had, recovered: true };
+  }
+  let data;
+  try {
+    data = await sumit('/accounting/documents/create/', body);
+  } catch (e) {
+    if (e instanceof ApiError || !ref) throw e; // refused → nothing exists
+    const had = await sumitFindByRef(type, ref, dates, mode).catch(() => null);
+    if (had) return { ...had, recovered: true };
+    throw e;
+  }
+  if (!data.DocumentNumber) throw new Error('Sumit documents/create: no document number in the answer');
+  return result(data, type, mode);
+}
+
+export async function sumitInvoiceReceipt({ order, lead, amount, method, paidOn = null, reference = null, card = null, ref = null, recover = false }) {
+  return issue(SUMIT_DOC.invoiceReceipt, invoiceReceiptBody({ order, lead, amount, method, paidOn, reference, card, ref }), { ref, recover });
+}
+export async function sumitProforma({ order, lead, due, ref = null }) {
+  const doc = await issue(SUMIT_DOC.proforma, proformaBody({ order, lead, due, ref }), { ref });
+  return { ...doc, amount: round2(due) };
+}

@@ -116,6 +116,7 @@ import { migrate115 } from './migrate115.js';
 import { migrate116 } from './migrate116.js';
 import { migrate117 } from './migrate117.js';
 import { migrate118 } from './migrate118.js';
+import { migrate119 } from './migrate119.js';
 
 export const migrations = [
   { version: 1, up: migrate1 },
@@ -236,4 +237,5 @@ export const migrations = [
   { version: 116, up: migrate116 },
   { version: 117, up: migrate117 },
   { version: 118, up: migrate118 },
+  { version: 119, up: migrate119 },
 ];

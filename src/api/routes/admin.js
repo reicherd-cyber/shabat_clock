@@ -24,7 +24,7 @@ import { createOrder, addPayment, leadForUser, staleItemsAfterEdit } from '../..
 import { buildCatalog, priceOrder } from '../../services/catalog.js';
 import { createQuote, listQuotes, quoteWithLead, approveQuote, cleanValidUntil, quoteLock } from '../../services/quotes.js';
 import { cardPayStatus, ensurePayToken, proformaCurrent, orderWithLead } from '../../services/cardcom.js';
-import { createManualDocument, createProformaDocument, docsStatus, docMethods, docsProviderName, invoiceOrderLock } from '../../services/invoicing.js';
+import { createManualDocument, createProformaDocument, docsStatus, docMethods, docsProviderName, invoiceOrderLock, docColumns, DOC_SET_SQL } from '../../services/invoicing.js';
 import { contactCard } from '../../services/contactCard.js';
 import { ensureContact } from '../../services/contacts.js';
 import { bridgeCall, callMode } from '../../services/outboundCall.js';
@@ -2038,7 +2038,7 @@ adminRouter.get('/crm/catalog', async (req, res, next) => {
 // Is Cardcom usable, and in which mode ('test' | 'live') — drives the pay-link and
 // invoice controls on the order card.
 adminRouter.get('/crm/cardcom', async (req, res, next) => {
-  // + docs: who issues the documents on this server (Cardcom or Rivhit) and for which payment methods.
+  // + docs: who issues the documents on this server (Cardcom or Sumit) and for which payment methods.
   // + card: may a card payment be offered here (off on the live terminal while suspended).
   try { res.json({ ...(await cardPayStatus()), docs: await docsStatus() }); } catch (e) { next(e); }
 });
@@ -2155,7 +2155,7 @@ adminRouter.post('/crm/orders/:id/payments', requireWrite, async (req, res, next
         throw new ApiError(502, 'CARDCOM_UNKNOWN', `התשלום נרשם, אבל מערכת החשבוניות לא ענתה ולא ידוע אם החשבונית הופקה. אל תרשמו את התשלום שוב — בדקו ב${docsProviderName()}, ואם אין חשבונית הפיקו אותה מהשורה של התשלום.`);
       }
       try {
-        await query('UPDATE crm_payments SET doc_type = ?, doc_number = ?, doc_url = ?, note = ? WHERE id = ?', [doc.doc_type, doc.doc_number, doc.doc_url, noteOf(doc), r.id]);
+        await query(`UPDATE crm_payments SET ${DOC_SET_SQL}, note = ? WHERE id = ?`, [...docColumns(doc), noteOf(doc), r.id]);
       } catch (e) {
         // Issued but not saved: the row stays 'issuing' (no second invoice); the number is in the log + audit.
         console.error(`[cardcom] invoice ${doc.doc_number} issued for payment ${r.id} but not saved: ${e.message}`);
@@ -2201,14 +2201,14 @@ adminRouter.post('/crm/payments/:id/invoice', requireWrite, async (req, res, nex
     }
     let doc;
     try {
-      doc = await createManualDocument({ orderId: p.order_id, amount: Number(p.amount), method: p.method, paidOn: p.paid_on, reference: req.body?.reference, paymentId: id });
+      doc = await createManualDocument({ orderId: p.order_id, amount: Number(p.amount), method: p.method, paidOn: p.paid_on, reference: req.body?.reference, paymentId: id, recover: stuck });
     } catch (e) {
       if (e instanceof ApiError) { claimed = true; throw e; } // refused: nothing issued → release
       console.error(`[cardcom] invoice outcome unknown for payment ${id}: ${e.message}`);
       throw new ApiError(502, 'CARDCOM_UNKNOWN', `${docsProviderName()} לא ענתה ולא ידוע אם החשבונית הופקה. בדקו ב${docsProviderName()} לפני הפקה חוזרת.`);
     }
     try {
-      await query('UPDATE crm_payments SET doc_type = ?, doc_number = ?, doc_url = ? WHERE id = ?', [doc.doc_type, doc.doc_number, doc.doc_url, id]);
+      await query(`UPDATE crm_payments SET ${DOC_SET_SQL} WHERE id = ?`, [...docColumns(doc), id]);
     } catch (e) {
       console.error(`[cardcom] invoice ${doc.doc_number} issued for payment ${id} but not saved: ${e.message}`);
       audit(req, 'crm_payment_invoice', 'crm_payment', id, { after: { doc_number: doc.doc_number, mode: doc.mode, saved: false } });
