@@ -38,8 +38,31 @@ export function normalizeQuery(text) {
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')               // punctuation, symbols, emoji
     .replace(/\s+/g, ' ')
     .trim()
-    .toLowerCase()
-    .slice(0, 200);
+    .toLowerCase();
+}
+export const KEY_MAX = 200; // secretary_shortcuts.text_norm — a longer question is never cut to fit: it has no shortcut
+
+// Words that lean on what was said before — "ומה עם השני?", "גם אצלו?", "ועכשיו?".
+// The same words mean something else in every conversation, so such a message is
+// neither learned nor answered from the base. Pure.
+const LEANS = /^(ו|אז |גם |ועוד|עוד )|(^| )(זה|זאת|זו|אותו|אותה|אותם|שלו|שלה|שלהם|אצלו|אצלה|אצלם|השני|השנייה|השניה|הקודם|הקודמת|האחרון|האחרונה|הנל|עכשיו|שוב)( |$)/;
+export const leansOnContext = (norm) => LEANS.test(String(norm || ''));
+// May these words have a shortcut at all? Pure.
+export const shortcutable = (norm) => Boolean(norm) && norm.length <= KEY_MAX && norm.length >= 5 && norm.split(' ').length >= 2 && !leansOnContext(norm);
+
+// The admin's "no, that is not what I meant" to the answer just given. Pure.
+export const isRejection = (text) => /^(לא[\s,.!]|לא$|לא זה|התכוונתי|טעות|לא נכון|לא את זה)/.test(String(text || '').trim());
+// The last shortcut that answered each number (this process only): what a rejection points at.
+const lastHit = new Map();
+const REJECT_WITHIN_MS = 10 * 60_000;
+export async function rejectLastShortcut({ phone, text }) {
+  const hit = lastHit.get(phone);
+  if (!hit || !isRejection(text)) return false;
+  lastHit.delete(phone);
+  if (Date.now() - hit.at > REJECT_WITHIN_MS) return false;
+  await query('UPDATE secretary_shortcuts SET conflicts = ? WHERE id = ?', [CONFLICTS_TO_BLOCK, hit.id]).catch((e) => console.error('[secretary] shortcut reject failed:', e.message));
+  console.log(`[secretary] shortcut #${hit.id} rejected by the admin — blocked`);
+  return true;
 }
 
 // May this call be remembered as the plan for its question? `tool` is the tool's
@@ -74,11 +97,12 @@ export function nextState(row, name, input) {
 export const isActive = (row) => Boolean(row) && Number(row.seen) >= SEEN_TO_ACTIVATE && Number(row.conflicts) < CONFLICTS_TO_BLOCK;
 
 // After a normal turn: `calls` = every tool the model called in it (in order).
-export async function learnFromTurn({ text, calls, proposed, findTool, isRead }) {
+export async function learnFromTurn({ text, calls, failed = 0, proposed, findTool, isRead }) {
   try {
-    if (proposed || !Array.isArray(calls) || calls.length !== 1) return;
+    // exactly one tool ran, it worked, and nothing else was attempted
+    if (proposed || failed || !Array.isArray(calls) || calls.length !== 1) return;
     const norm = normalizeQuery(text);
-    if (norm.split(' ').length < 2 || norm.length < 5) return; // "כן", "6000", "מה?" are answers, not questions
+    if (!shortcutable(norm)) return; // "כן", "6000", "ומה עם השני?" are answers and follow-ups, not questions
     const { name, input } = calls[0];
     if (!replayable(findTool(name), input, isRead(name))) return;
     const [row] = await query('SELECT tool, args, seen, conflicts FROM secretary_shortcuts WHERE text_norm = ?', [norm]);
@@ -96,10 +120,10 @@ const PHRASE_RULES = `את/ה המזכיר/ה של משרד זימנא. המנה
 
 // A remembered question: run its plan and phrase the fresh result. Returns the
 // reply text, or null when this message is not a shortcut (or the shortcut failed).
-export async function tryShortcut({ text, findTool, isRead, run, logUsage = null, phrase = phraseResult }) {
+export async function tryShortcut({ text, phone = null, findTool, isRead, run, logUsage = null, phrase = phraseResult }) {
   try {
     const norm = normalizeQuery(text);
-    if (!norm) return null;
+    if (!shortcutable(norm)) return null;
     const [row] = await query('SELECT id, tool, args, seen, conflicts FROM secretary_shortcuts WHERE text_norm = ?', [norm]);
     if (!isActive(row)) return null;
     const input = typeof row.args === 'string' ? JSON.parse(row.args || '{}') : (row.args || {});
@@ -109,6 +133,7 @@ export async function tryShortcut({ text, findTool, isRead, run, logUsage = null
     const reply = await phrase({ question: text, tool: row.tool, data, logUsage });
     if (!reply) return null;
     query('UPDATE secretary_shortcuts SET hits = hits + 1, last_used_at = UTC_TIMESTAMP() WHERE id = ?', [row.id]).catch(() => {});
+    if (phone) lastHit.set(phone, { id: row.id, at: Date.now() });
     console.log(`[secretary] shortcut #${row.id} → ${row.tool} ${JSON.stringify(input)}`);
     return reply;
   } catch (e) {

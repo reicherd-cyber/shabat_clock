@@ -53,8 +53,33 @@ export function ticketNotice(t, { reply = null, base = '' } = {}) {
   return [head, body ? `"${body}"` : null, `${hint}${base ? `\n${String(base).replace(/\/+$/, '')}/admin/support` : ''}`].filter(Boolean).join('\n');
 }
 
+// Notices are rationed, so that one customer (or one runaway script) cannot bury
+// the admins or run up template charges:
+//   • a reply on the same ticket is announced at most once every 3 minutes — the
+//     ticket is back in the queue as "new" either way, nothing is lost;
+//   • at most 30 notices of any kind in 10 minutes, across the whole system.
+// `state` holds the recent sends; returns whether this one may go. Pure.
+export const REPLY_GAP_MS = 3 * 60_000;
+export const BURST_WINDOW_MS = 10 * 60_000;
+export const BURST_MAX = 30;
+export function mayNotify(state, { ticketId, isReply, now = Date.now() }) {
+  state.sent = (state.sent || []).filter((t) => now - t < BURST_WINDOW_MS);
+  state.lastReply ||= new Map();
+  for (const [id, t] of state.lastReply) if (now - t > REPLY_GAP_MS) state.lastReply.delete(id);
+  if (state.sent.length >= BURST_MAX) return false;
+  if (isReply && state.lastReply.has(ticketId)) return false;
+  state.sent.push(now);
+  if (isReply) state.lastReply.set(ticketId, now);
+  return true;
+}
+const rationing = {};
+
 async function tell(messageId, reply) {
   if (String(await getSetting('support.notify_whatsapp', '1')).trim() === '0') return 0;
+  if (!mayNotify(rationing, { ticketId: Number(messageId), isReply: reply != null })) {
+    console.warn(`[support] notice for ticket ${messageId} held back (rate limit)`);
+    return 0;
+  }
   const [t] = await query(
     `SELECT m.id, m.source, m.phone, m.topic, m.body, m.voicemail_hangup, u.full_name AS user_name
        FROM support_messages m LEFT JOIN users u ON u.id = m.user_id WHERE m.id = ? AND m.deleted_at IS NULL`, [Number(messageId)]);

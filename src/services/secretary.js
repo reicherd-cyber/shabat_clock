@@ -34,7 +34,7 @@ import { runNluActions } from './nluExec.js';
 import { adminByPhone, assertAdminLive, todayStr } from './adminAssistant.js';
 import { isLockedDown } from '../monitor/guardian.js';
 import { PERSONAL_TOOLS, PERSONAL_READS, PERSONAL_DRY_IDS, PERSONAL_RULES, PERSONAL_HELP, isPersonalTool, preparePersonal, runPersonal, describePersonalProposal, describePersonalResult, personalContext, webSearchTool } from './secretaryPersonal.js';
-import { tryShortcut, learnFromTurn } from './secretaryShortcuts.js';
+import { tryShortcut, learnFromTurn, rejectLastShortcut } from './secretaryShortcuts.js';
 import { OFFICE_TOOLS, OFFICE_READS, OFFICE_DRY_IDS, OFFICE_RULES, OFFICE_HELP, isOfficeTool, prepareOffice, runOffice, describeOfficeProposal, describeOfficeResult } from './secretaryOffice.js';
 
 const LOCKED_MSG = '🔒 ממשק הניהול נעול על ידי שומר המערכת. ראו את המייל ששלח למנהלי-העל, או שחררו מהשרת (node scripts/guardian.mjs unlock).';
@@ -155,6 +155,7 @@ export async function loadHistory({ phone, excludeWaId }) {
       WHERE phone = ? AND created_at >= UTC_TIMESTAMP() - INTERVAL ? HOUR
         AND (wa_message_id IS NULL OR wa_message_id <> ?)
         AND NOT (direction = 'out' AND status = 'failed')
+        AND kind <> 'ticket_alert'
       ORDER BY id DESC LIMIT ?`,
     [phone, HISTORY_HOURS, excludeWaId || '', HISTORY_MAX],
   );
@@ -250,6 +251,11 @@ export function requestTools(model, { search = env.secretaryMail.toolSearch } = 
   if (!search) return [...TOOLS, ...web];
   return [...TOOLS.map((t) => (CORE_TOOLS.has(t.name) ? t : { ...t, defer_loading: true })), TOOL_SEARCH, ...web];
 }
+// The paragraph that tells the model about the tools it has to look for. It goes
+// with the request only when the tool search does (see the fallback in secretaryTurn).
+export const toolSearchRules = () => `
+כלים: רק הכלים היומיומיים טעונים. כל כלי אחר שמוזכר בכללים קיים — מוצאים אותו עם tool_search_tool_regex (ביטוי רגולרי על שם הכלי, למשל "device|stock" או "quote") ואז קוראים לו כרגיל, באותו תור. לא לומר למנהל שכלי "לא זמין" לפני שחיפשת אותו. הכלים שאינם טעונים (שם — מה הוא עושה):
+${toolCatalog()}`;
 // One line per tool that is not loaded: its name and the head of its description. Pure.
 export const toolCatalog = (tools = TOOLS) => tools.filter((t) => !CORE_TOOLS.has(t.name))
   .map((t) => `${t.name} — ${String(t.description).split(/[.:(]/)[0].trim().slice(0, 70)}`).join('\n');
@@ -561,9 +567,7 @@ export const RULES = `את/ה המזכיר/ה של משרד זימנא (שעון
 10. פקודה למכשירים של המנהל עצמו ("כבה את הדוד", "הדלק פלטה בשש") — my_devices_command, גם היא אחרי אישור.
 11. את/ה לא שער הכניסה. אם את/ה עונה — מצב מנהל כבר פעיל ואומת על ידי המערכת. לעולם אל תבקש/י קוד, סיסמה או אימות, אל תודיע/י ש"מצב מנהל הופעל", ואל תסביר/י איך הכניסה עובדת — על שאלות כאלה ענה/י: "מצב מנהל כבר פעיל; לכניסה בטביעת אצבע כותבים לקוח ואז מנהל". קוד שהמנהל שלח בטעות — אל תחזור/י עליו.
 ${OFFICE_RULES}
-${PERSONAL_RULES}${env.secretaryMail.toolSearch ? `
-כלים: רק הכלים היומיומיים טעונים. כל כלי אחר שמוזכר בכללים קיים — מוצאים אותו עם tool_search_tool_regex (ביטוי רגולרי על שם הכלי, למשל "device|stock" או "quote") ואז קוראים לו כרגיל, באותו תור. לא לומר למנהל שכלי "לא זמין" לפני שחיפשת אותו. הכלים שאינם טעונים (שם — מה הוא עושה):
-${toolCatalog()}` : ''}`;
+${PERSONAL_RULES}`;
 
 async function contextBlock(admin) {
   const p = localParts(new Date(), 'Asia/Jerusalem');
@@ -623,8 +627,13 @@ export async function secretaryTurn({ admin, phone, userId = null, text, exclude
   // model and its rules are not called at all. Anything else takes the path below.
   const findTool = (n) => TOOLS.find((t) => t.name === n);
   const isRead = (n) => READ_TOOLS.has(n);
-  if (shortcuts) {
+  const useShortcuts = shortcuts && !dryRun && history == null;
+  if (useShortcuts) {
+    // "לא, התכוונתי…" right after a shortcut answered: that shortcut was wrong for
+    // these words — it is blocked for good, and this message goes to the full secretary.
+    await rejectLastShortcut({ phone, text: clean });
     const fast = await tryShortcut({
+      phone,
       text: clean, findTool, isRead, run: (n, i) => runRead(n, i, ctx),
       // nlu_usage.source takes the channel only; a shortcut answer is told apart by its model (the small one)
       logUsage: (m, usage) => logUsage({ admin: ctx.admin, source, text: clean, model: m, usage }),
@@ -632,15 +641,17 @@ export async function secretaryTurn({ admin, phone, userId = null, text, exclude
     if (fast) return plain(toWhatsApp(fast));
   }
   const client = new Anthropic({ apiKey: env.anthropic.apiKey });
-  const system = [
-    { type: 'text', text: RULES, cache_control: { type: 'ephemeral' } },
-    { type: 'text', text: `${await contextBlock(admin)}\n${await personalContext(admin)}` },
-  ];
-  // Our own tools, plus the web search the model provider runs itself (no body here).
   let tools = requestTools(model);
-  let plainTools = false;
+  let plainTools = !tools.some((t) => t.defer_loading);
+  const office = `${await contextBlock(admin)}\n${await personalContext(admin)}`;
+  const systemFor = (plain) => [
+    { type: 'text', text: plain ? RULES : `${RULES}${toolSearchRules()}`, cache_control: { type: 'ephemeral' } },
+    { type: 'text', text: office },
+  ];
+  let system = systemFor(plainTools);
   let pauses = 0;
-  const messages = [...(history ?? await loadHistory({ phone, excludeWaId })), { role: 'user', content: clean }];
+  const opening = [...(history ?? await loadHistory({ phone, excludeWaId })), { role: 'user', content: clean }];
+  let messages = [...opening];
   // The reply is the text of the LAST model response: what it writes before a
   // tool call ("אבדוק…") is narration, not an answer, and stays out of the chat.
   let replies = [];
@@ -653,7 +664,15 @@ export async function secretaryTurn({ admin, phone, userId = null, text, exclude
       // The provider refused the request itself, and the tool search / web search were
       // part of it: the office must not go down with them — once more with our own
       // tools only, all of them loaded.
-      if (e?.status === 400 && !plainTools) { plainTools = true; tools = TOOLS; round -= 1; continue; }
+      if (e?.status === 400 && !plainTools) {
+        // The turn starts over: what was said so far may refer to the tool search,
+        // which the retry does not send, and the rules must not mention it either.
+        console.error('[secretary] request refused with the tool search — this turn runs with every tool loaded (costlier). If this repeats on every message, set SECRETARY_TOOL_SEARCH=0.');
+        plainTools = true; tools = TOOLS; system = systemFor(true);
+        messages = [...opening]; ctx.proposals = []; ctx.calls = []; ctx.failedCalls = 0; ctx.usedWeb = false; replies = []; pauses = 0;
+        round = -1;
+        continue;
+      }
       return plain(replies.length ? replies.join('\n') : 'המזכירה לא זמינה כרגע, נסו שוב בעוד רגע');
     }
     logUsage({ admin: ctx.admin, source, text: clean, model, usage: resp.usage });
@@ -667,19 +686,21 @@ export async function secretaryTurn({ admin, phone, userId = null, text, exclude
     if (texts.length) replies = texts;
     // The provider paused a long search turn: the same request with its answer so far resumes it.
     if (resp.stop_reason === 'pause_turn' && pauses < 3) { pauses += 1; messages.push({ role: 'assistant', content: resp.content }); continue; }
+    if (resp.content.some((b) => b.type === 'server_tool_use' && b.name === 'web_search')) ctx.usedWeb = true;
     const calls = resp.content.filter((b) => b.type === 'tool_use');
     if (resp.stop_reason !== 'tool_use' || !calls.length) break;
     messages.push({ role: 'assistant', content: resp.content });
     const results = [];
     for (const c of calls) {
-      ctx.calls.push({ name: c.name, input: c.input || {} });
       try {
         const out = await runTool(c.name, c.input || {}, ctx);
+        ctx.calls.push({ name: c.name, input: c.input || {} }); // only what actually ran
         console.log(`[secretary] ${admin.id} ${c.name}${dryRun ? ' (dry run)' : ''} ${JSON.stringify(c.input).slice(0, 200)}`);
         onTool?.(c.name, c.input, out, { dryRun });
         results.push({ type: 'tool_result', tool_use_id: c.id, content: clip(out) });
       } catch (e) {
         console.error(`[secretary] ${c.name} failed:`, e.message);
+        ctx.failedCalls = (ctx.failedCalls || 0) + 1;
         results.push({ type: 'tool_result', tool_use_id: c.id, content: JSON.stringify({ error: e.message }), is_error: true });
       }
     }
@@ -689,7 +710,7 @@ export async function secretaryTurn({ admin, phone, userId = null, text, exclude
   const answer = toWhatsApp(replies.join('\n'));
   // What this turn teaches the shortcut base: one read tool with fixed arguments is a
   // plan worth remembering for these words (a dry run teaches nothing).
-  if (shortcuts && !dryRun) learnFromTurn({ text: clean, calls: ctx.calls, proposed: ctx.proposals.length > 0, findTool, isRead });
+  if (useShortcuts && !ctx.usedWeb) learnFromTurn({ text: clean, calls: ctx.calls, failed: ctx.failedCalls, proposed: ctx.proposals.length > 0, findTool, isRead });
   if (!ctx.proposals.length) return { text: answer || 'בוצע.', proposed: false, proposals: [] };
   // The read-back is generated from the recorded calls, not by the model: the
   // admin approves exactly what will run. The model's own line is context.

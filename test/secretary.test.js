@@ -260,7 +260,7 @@ test('read-backs show the whole of what will be sent or written — nothing is c
 });
 
 test('only the everyday tools travel with each message; the rest are declared and found on demand', async () => {
-  const { requestTools, CORE_TOOLS, toolCatalog, RULES } = await import('../src/services/secretary.js');
+  const { requestTools, CORE_TOOLS, toolCatalog, toolSearchRules, RULES } = await import('../src/services/secretary.js');
   const sent = requestTools('claude-opus-4-8', { search: true });
   const loaded = sent.filter((t) => !t.defer_loading);
   assert.ok(loaded.some((t) => t.type === 'tool_search_tool_regex_20251119'));         // the search itself is never deferred
@@ -270,7 +270,8 @@ test('only the everyday tools travel with each message; the rest are declared an
   assert.equal(TOOLS.some((t) => t.defer_loading), false);                              // the shared definitions are not mutated
   assert.deepEqual(requestTools('claude-opus-4-8', { search: false }), TOOLS);          // the switch sends everything, as before
   // every tool that is not loaded is named in the rules, so the model knows to look for it
-  for (const t of TOOLS.filter((x) => !CORE_TOOLS.has(x.name))) assert.ok(RULES.includes(`${t.name} — `), t.name);
+  for (const t of TOOLS.filter((x) => !CORE_TOOLS.has(x.name))) assert.ok(toolSearchRules().includes(`${t.name} — `), t.name);
+  assert.doesNotMatch(RULES, /tool_search_tool_regex/); // the paragraph travels only with the tool search itself
   assert.equal(toolCatalog().split('\n').length, TOOLS.length - CORE_TOOLS.size);
 });
 
@@ -346,4 +347,39 @@ test('support notice by template: who gets which channel, and values Meta will a
   assert.deepEqual(templateParams({ id: 42, source: 'phone', phone: null, body: '', voicemail_hangup: 1 }), ['שיחה שנותקה מספר 42 מהטלפון', 'מספר חסוי', '—']);
   assert.equal(templateParams({ id: 41, source: 'web', body: 'x' }, { reply: 'עדיין לא עובד' })[0], 'תשובה מהלקוח בפנייה מספר 41');
   assert.equal(templateValue('א'.repeat(900), 400).length, 400);
+});
+
+test('third review: the app loads whichever way the secretary switches stand', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const mail = { SECRETARY_MAIL_IMAP_HOST: 'imap.example.com', SECRETARY_MAIL_USER: 'a@example.com', SECRETARY_MAIL_PASS: 'x' };
+  const probe = "import('./src/services/secretary.js').then((m) => { if (/undefined/.test(m.RULES)) throw new Error('undefined in the rules'); console.log(m.TOOLS.some((t) => t.name === 'inbox') ? 'inbox' : 'no-inbox', m.TOOLS.some((t) => t.name === 'send_mail') ? 'send_mail' : 'no-send_mail', /נכתב|שכתב מישהו אחר/.test(m.RULES) ? 'strangers' : 'no-strangers'); process.exit(0); })";
+  const run = (extra) => execFileSync(process.execPath, ['--import', './test/helpers/env.js', '-e', probe], { env: { ...process.env, ...extra }, encoding: 'utf8' }).trim();
+  assert.equal(run({ SECRETARY_WEB_SEARCH: '', SECRETARY_MAIL_IMAP_HOST: '' }), 'no-inbox send_mail strangers'); // an email to any address needs no mailbox
+  assert.equal(run({ SECRETARY_WEB_SEARCH: '1' }), 'no-inbox send_mail strangers');
+  assert.equal(run(mail), 'inbox send_mail strangers');
+  assert.equal(run({ ...mail, SECRETARY_WEB_SEARCH: '1', SECRETARY_TOOL_SEARCH: '0' }), 'inbox send_mail strangers');
+});
+
+test('third review: notices are rationed, and a shortcut never answers words that lean on the conversation', async () => {
+  const { mayNotify, REPLY_GAP_MS, BURST_MAX } = await import('../src/services/supportNotify.js');
+  const state = {}; const t0 = 1_000_000;
+  assert.equal(mayNotify(state, { ticketId: 7, isReply: true, now: t0 }), true);
+  assert.equal(mayNotify(state, { ticketId: 7, isReply: true, now: t0 + 5_000 }), false);            // the same ticket, seconds later
+  assert.equal(mayNotify(state, { ticketId: 8, isReply: true, now: t0 + 5_000 }), true);             // another ticket is its own
+  assert.equal(mayNotify(state, { ticketId: 7, isReply: false, now: t0 + 6_000 }), true);            // a new ticket is always announced
+  assert.equal(mayNotify(state, { ticketId: 7, isReply: true, now: t0 + REPLY_GAP_MS + 1 }), true);  // and again once the gap has passed
+  const flood = {}; let sent = 0;
+  for (let k = 0; k < 200; k++) if (mayNotify(flood, { ticketId: 1000 + k, isReply: false, now: t0 + k })) sent += 1;
+  assert.equal(sent, BURST_MAX);                                                                    // a burst is capped system-wide
+
+  const s = await import('../src/services/secretaryShortcuts.js');
+  for (const q of ['ומה פתוח עכשיו', 'מה עם השני', 'גם אצלו', 'ועוד משהו על זה', 'תראה לי את זה שוב', 'מה המצב שלו']) assert.equal(s.shortcutable(s.normalizeQuery(q)), false, q);
+  for (const q of ['מה יש במלאי?', 'פניות חדשות', 'אילו מכשירים מנותקים']) assert.equal(s.shortcutable(s.normalizeQuery(q)), true, q);
+  assert.equal(s.shortcutable(s.normalizeQuery('כן')), false);
+  assert.equal(s.shortcutable(s.normalizeQuery(`${'מילה '.repeat(60)}מה במלאי`)), false);            // longer than the key: never cut to fit
+  for (const t of ['לא, התכוונתי להזמנות', 'לא', 'לא זה', 'התכוונתי למשימות', 'טעות']) assert.equal(s.isRejection(t), true, t);
+  for (const t of ['לאן נשלח המכשיר?', 'מה לא עובד?', 'פניות חדשות']) assert.equal(s.isRejection(t), false, t);
+  // the secretary's own chat no longer replays ticket notices as its own words
+  const src = (await import('node:fs')).readFileSync(new URL('../src/services/secretary.js', import.meta.url), 'utf8');
+  assert.match(src, /kind <> 'ticket_alert'/);
 });
