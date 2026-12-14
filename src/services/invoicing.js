@@ -6,7 +6,7 @@
 //   no / broken answer       → plain Error (the document MAY exist — never retry blindly)
 //
 // Under Sumit the rules that keep the books honest live here:
-//  - every invoice carries OUR reference (docRef) and is looked up by it before a
+//  - every invoice carries OUR reference (docRef, its description line) and is looked up by it before a
 //    second attempt, because Sumit itself does not refuse a repeated request;
 //  - a failure BEFORE anything is sent is a refusal, never "may exist";
 //  - a card charged on a test terminal never gets a real invoice, and a real charge
@@ -47,19 +47,19 @@ export const docsProviderName = () => PROVIDER_HE[invoiceProvider()];
 export const docColumns = (doc) => [doc.doc_type, doc.doc_number, doc.doc_url, doc.provider || 'cardcom', doc.ext_id || null];
 export const DOC_SET_SQL = 'doc_type = ?, doc_number = ?, doc_url = ?, doc_provider = ?, doc_ext_id = ?';
 
-// OUR reference of a payment's invoice, printed on the document and stored with it in
-// Sumit. Pure. The row's creation second is part of it: the dev database starts its
-// ids over every night, and an old document of "payment 12" must not be taken for
-// today's payment 12.
-export const docRef = (paymentId, createdEpoch) => `zimna-pay-${Number(paymentId)}-${Number(createdEpoch) || 0}`;
+// OUR reference of a payment's invoice: the description line printed on the document
+// ("הזמנה 12477 · תשלום 58"), by which it is found again in Sumit. Pure. Payment ids
+// are never reused on production; on dev (ids start over every night) the lookup is
+// limited to the document's own date, so yesterday's test document is not taken for today's.
+export const docRef = (orderId, paymentId) => `הזמנה ${Number(orderId)} · תשלום ${Number(paymentId)}`;
 
 // The payment row behind an invoice: its reference, and the card it was paid with.
 async function paymentFacts(paymentId) {
   if (!paymentId) return { ref: null, card: null };
-  const [p] = await query('SELECT id, UNIX_TIMESTAMP(created_at) AS created FROM crm_payments WHERE id = ?', [Number(paymentId)]);
+  const [p] = await query('SELECT id, order_id FROM crm_payments WHERE id = ?', [Number(paymentId)]);
   const [t] = await query('SELECT last4, approval_number, num_payments FROM cardcom_transactions WHERE payment_id = ? ORDER BY id DESC LIMIT 1', [Number(paymentId)]);
   return {
-    ref: p ? docRef(p.id, p.created) : null,
+    ref: p ? docRef(p.order_id, p.id) : null,
     card: t ? { last4: t.last4, approval: t.approval_number, numPayments: t.num_payments } : null,
   };
 }
@@ -98,8 +98,7 @@ export async function createProformaDocument({ orderId }) {
   if (!(due > 0)) throw errors.validation('ההזמנה כבר שולמה במלואה — אין יתרה לחשבון עסקה');
   let doc;
   try {
-    // A reference of this one attempt: a lost answer is looked up by it.
-    doc = await sumitProforma({ order, lead, due, ref: `zimna-prof-${order.id}-${Date.now()}` });
+    doc = await sumitProforma({ order, lead, due });
   } catch (e) {
     if (e instanceof ApiError) throw e;
     console.error(`[sumit] proforma outcome unknown for order ${order.id}: ${e.message}`);

@@ -6,9 +6,11 @@
 // Spec: https://app.sumit.co.il/swagger/v1/swagger.json (read 2026-12-15).
 //
 // Two things Sumit does NOT do for us, and this module therefore does itself:
-//  - it has no "perform this request once" key: ExternalReference is only printed and
-//    stored. A document whose answer was lost is found again by that reference
-//    (sumitFindByRef) before anything is issued a second time;
+//  - it has no "perform this request once" key. Every invoice therefore carries OUR
+//    reference as its description line ("הזמנה 12477 · תשלום 58" — readable by the
+//    customer, unlike a technical key, and nothing else is printed for it), and a
+//    document whose answer was lost is found again by that line (sumitFindByRef)
+//    before anything is issued a second time;
 //  - a key says nothing about whether its business is the real one. The business is
 //    asked once (sumitAccount) and must be the kind this server says it uses
 //    (SUMIT_MODE): a dev server holding the real key, or production holding the test
@@ -162,12 +164,12 @@ export function sumitPayment(method, amount, { reference = null, paidOn = null, 
 }
 
 // The whole request of a tax invoice-receipt for one payment. `ref` is OUR reference
-// of this document — the one it is looked up by if the answer is lost.
+// of this document — printed as its description line, and the one it is looked up by
+// if the answer is lost.
 export function invoiceReceiptBody({ order, lead, amount, method, paidOn = null, reference = null, card = null, ref = null }) {
   const email = String(lead?.email || '').trim();
-  const Details = { Type: SUMIT_DOC.invoiceReceipt, Customer: sumitCustomer(lead), Description: `הזמנה ${order.id}`, Language: 0 };
+  const Details = { Type: SUMIT_DOC.invoiceReceipt, Customer: sumitCustomer(lead), Description: ref ? String(ref).slice(0, 100) : `הזמנה ${order.id}`, Language: 0 };
   if (paidOn && /^\d{4}-\d{2}-\d{2}/.test(String(paidOn))) Details.Date = String(paidOn).slice(0, 10);
-  if (ref) Details.ExternalReference = String(ref).slice(0, 60);
   if (email) Details.SendByEmail = { EmailAddress: email, Original: true, SendAsPaymentRequest: false };
   return {
     Details, Items: sumitItems(order, amount), VATIncluded: true,
@@ -176,15 +178,14 @@ export function invoiceReceiptBody({ order, lead, amount, method, paidOn = null,
 }
 // The request of a proforma (חשבון עסקה). Never e-mailed by Sumit — the office sends
 // it when it chooses.
-export function proformaBody({ order, lead, due, ref = null }) {
+export function proformaBody({ order, lead, due }) {
   const Details = { Type: SUMIT_DOC.proforma, Customer: sumitCustomer(lead), Description: `הזמנה ${order.id}`, Language: 0 };
-  if (ref) Details.ExternalReference = String(ref).slice(0, 60);
   return { Details, Items: sumitProformaItems(order, due), VATIncluded: true };
 }
 
 // Pure: of the documents Sumit listed, the one that carries our reference.
 export function pickByRef(documents, ref) {
-  const hits = (documents || []).filter((d) => d && !d.IsDraft && String(d.ExternalReference || '') === String(ref) && d.DocumentNumber);
+  const hits = (documents || []).filter((d) => d && !d.IsDraft && String(d.Description || '').trim() === String(ref).trim() && d.DocumentNumber);
   return hits.length ? hits[hits.length - 1] : null;
 }
 
@@ -195,7 +196,7 @@ const result = (d, type, mode) => ({
   mode, provider: 'sumit', ext_id: Number(d.DocumentID) || null,
 });
 
-// Is there already a document of this type carrying our reference? Looks at the
+// Is there already a document of this type carrying our reference (as its description)? Looks at the
 // documents dated `dates` (the document's own date, and today — Sumit may have moved
 // a date it did not accept). Returns the document's result, or null when none is
 // listed. Throws like sumit(): a refusal → validation, no answer → plain Error.
@@ -249,7 +250,9 @@ async function issue(type, body, { ref = null, recover = false } = {}) {
 export async function sumitInvoiceReceipt({ order, lead, amount, method, paidOn = null, reference = null, card = null, ref = null, recover = false }) {
   return issue(SUMIT_DOC.invoiceReceipt, invoiceReceiptBody({ order, lead, amount, method, paidOn, reference, card, ref }), { ref, recover });
 }
-export async function sumitProforma({ order, lead, due, ref = null }) {
-  const doc = await issue(SUMIT_DOC.proforma, proformaBody({ order, lead, due, ref }), { ref });
+// A proforma carries no reference: a second one is harmless (it is a request to pay,
+// not a posting), so a lost answer is simply reported as unknown.
+export async function sumitProforma({ order, lead, due }) {
+  const doc = await issue(SUMIT_DOC.proforma, proformaBody({ order, lead, due }));
   return { ...doc, amount: round2(due) };
 }

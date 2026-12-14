@@ -102,10 +102,11 @@ test('sumitPayment: Sumit payment type per method, with the card / transfer deta
 });
 
 test('invoiceReceiptBody: an invoice-receipt whose lines and payment both equal the amount, carrying our reference', () => {
-  const b = invoiceReceiptBody({ order: ORDER, lead: LEAD, amount: 5600, method: 'transfer', paidOn: '2026-12-15', reference: '4411', ref: 'zimna-pay-9-1700000000' });
+  const b = invoiceReceiptBody({ order: ORDER, lead: LEAD, amount: 5600, method: 'transfer', paidOn: '2026-12-15', reference: '4411', ref: 'הזמנה 7 · תשלום 9' });
   assert.equal(b.Details.Type, SUMIT_DOC.invoiceReceipt);
   assert.equal(b.Details.Date, '2026-12-15');
-  assert.equal(b.Details.ExternalReference, 'zimna-pay-9-1700000000');
+  assert.equal(b.Details.Description, 'הזמנה 7 · תשלום 9'); // our reference is the readable description line
+  assert.equal(b.Details.ExternalReference, undefined); // nothing technical is printed on the document
   assert.equal(b.Details.IsDraft, undefined);
   assert.equal(b.VATIncluded, true);
   assert.deepEqual(b.Details.SendByEmail, { EmailAddress: 'a@b.co', Original: true, SendAsPaymentRequest: false });
@@ -117,34 +118,35 @@ test('invoiceReceiptBody: an invoice-receipt whose lines and payment both equal 
 test('invoiceReceiptBody: no customer email → Sumit is not asked to send anything', () => {
   const b = invoiceReceiptBody({ order: ORDER, lead: { ...LEAD, email: '' }, amount: 1000, method: 'cash' });
   assert.equal(b.Details.SendByEmail, undefined);
-  assert.equal(b.Details.ExternalReference, undefined);
+  assert.equal(b.Details.Description, 'הזמנה 7');
 });
 
 test('proformaBody: a proforma with no payments, never e-mailed by Sumit', () => {
-  const b = proformaBody({ order: ORDER, lead: LEAD, due: 5600, ref: 'zimna-prof-7-1' });
+  const b = proformaBody({ order: ORDER, lead: LEAD, due: 5600 });
   assert.equal(b.Details.Type, SUMIT_DOC.proforma);
   assert.equal(b.Payments, undefined);
   assert.equal(b.Details.SendByEmail, undefined);
-  assert.equal(b.Details.ExternalReference, 'zimna-prof-7-1');
+  assert.equal(b.Details.ExternalReference, undefined);
+  assert.equal(b.Details.Description, 'הזמנה 7');
 });
 
 test('pickByRef: only a real, numbered document carrying exactly our reference', () => {
   const docs = [
-    { DocumentID: 1, DocumentNumber: 12475, ExternalReference: 'zimna-pay-9-17' },
-    { DocumentID: 2, DocumentNumber: null, ExternalReference: 'zimna-pay-8-17' },
-    { DocumentID: 3, DocumentNumber: 12476, ExternalReference: 'zimna-pay-8-17', IsDraft: true },
-    { DocumentID: 4, DocumentNumber: 12477, ExternalReference: 'zimna-pay-90-17' },
+    { DocumentID: 1, DocumentNumber: 12475, Description: 'הזמנה 7 · תשלום 9' },
+    { DocumentID: 2, DocumentNumber: null, Description: 'הזמנה 7 · תשלום 8' },
+    { DocumentID: 3, DocumentNumber: 12476, Description: 'הזמנה 7 · תשלום 8', IsDraft: true },
+    { DocumentID: 4, DocumentNumber: 12477, Description: 'הזמנה 7 · תשלום 90' },
   ];
-  assert.equal(pickByRef(docs, 'zimna-pay-9-17').DocumentID, 1);
-  assert.equal(pickByRef(docs, 'zimna-pay-8-17'), null); // unnumbered and draft do not count
-  assert.equal(pickByRef(docs, 'zimna-pay-9'), null); // never a prefix match
+  assert.equal(pickByRef(docs, 'הזמנה 7 · תשלום 9').DocumentID, 1);
+  assert.equal(pickByRef(docs, 'הזמנה 7 · תשלום 8'), null); // unnumbered and draft do not count
+  assert.equal(pickByRef(docs, 'הזמנה 7 · תשלום'), null); // never a prefix match (payment 9 is not payment 90)
   assert.equal(pickByRef([], 'x'), null);
   assert.equal(pickByRef(undefined, 'x'), null);
 });
 
-test('docRef: one reference per payment row, different after the dev database restarts its ids', () => {
-  assert.equal(docRef(12, 1700000000), 'zimna-pay-12-1700000000');
-  assert.notEqual(docRef(12, 1700000000), docRef(12, 1700086400));
+test('docRef: one readable reference per payment, naming its order', () => {
+  assert.equal(docRef(12477, 58), 'הזמנה 12477 · תשלום 58');
+  assert.notEqual(docRef(12477, 58), docRef(12477, 59));
 });
 
 test('docColumns: the issuing system is written with the document; an old-style result is a Cardcom one', () => {
