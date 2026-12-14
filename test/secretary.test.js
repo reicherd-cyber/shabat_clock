@@ -167,8 +167,15 @@ test('personal secretary: mailbox ownership, reply subjects, local times, the we
   assert.equal(describeProposal('set_reminder', { text: 'להתקשר לרואה החשבון', at: '2026-12-14 17:00' }), 'תזכורת בוואטסאפ ב-2026-12-14 17:00: "להתקשר לרואה החשבון"');
   assert.equal(describeResult('set_reminder', { at: '2026-12-14 17:00' }, { reminder_id: 3 }), '✅ אזכיר ב-2026-12-14 17:00 (תזכורת #3)');
   assert.equal(describeResult('mark_email', { uid: 9, action: 'trash', _t: 'x — y' }, {}), '✅ העברה לאשפה — הודעת דואר 9: x — y');
-  assert.match(RULES, /נכתב על ידי זרים/);
-  assert.match(SECRETARY_HELP, /מה חדש במייל/);
+  // the WhatsApp secretary is for Zimna's work: with no mailbox connected and the web
+  // search off (the defaults), neither is offered and the rules say where such things go
+  for (const n of p.MAIL_TOOLS) assert.equal(TOOLS.some((t) => t.name === n), false, `${n} is offered only with a connected mailbox`);
+  for (const n of ['save_note', 'delete_note', 'set_reminder', 'cancel_reminder']) assert.ok(TOOLS.some((t) => t.name === n), n);
+  assert.deepEqual(p.webSearchTool('claude-opus-4-8'), []);
+  assert.match(RULES, /התחום שלך הוא זימנא/);
+  assert.match(RULES, /באפליקציית Claude/);
+  assert.doesNotMatch(RULES, /web_search לכל מה שאינו במערכת/);
+  assert.match(SECRETARY_HELP, /תזכיר לי ב-17:00/);
 });
 
 test('review fixes: long read-backs are sent whole, reminders pick a channel that can arrive, system settings stay out of reach', async () => {
@@ -250,4 +257,19 @@ test('read-backs show the whole of what will be sent or written — nothing is c
   assert.ok(describeProposal('update_setting', { key: 'whatsapp.greeting', old: 'x', value: long }).endsWith(`${tail}"`));
   assert.ok(describeProposal('update_customer', { user_id: 7, _t: 'כהן', notes: long }).includes(tail));
   assert.ok(describeProposal('reply_to_ticket', { ticket_id: 12, body: long }).includes(tail));
+});
+
+test('only the everyday tools travel with each message; the rest are declared and found on demand', async () => {
+  const { requestTools, CORE_TOOLS, toolCatalog, RULES } = await import('../src/services/secretary.js');
+  const sent = requestTools('claude-opus-4-8', { search: true });
+  const loaded = sent.filter((t) => !t.defer_loading);
+  assert.ok(loaded.some((t) => t.type === 'tool_search_tool_regex_20251119'));         // the search itself is never deferred
+  assert.deepEqual(loaded.filter((t) => t.input_schema).map((t) => t.name).sort(), [...CORE_TOOLS].sort());
+  for (const n of CORE_TOOLS) assert.ok(TOOLS.some((t) => t.name === n), `${n} exists`);
+  assert.equal(sent.filter((t) => t.input_schema).length, TOOLS.length);                // nothing is dropped, only deferred
+  assert.equal(TOOLS.some((t) => t.defer_loading), false);                              // the shared definitions are not mutated
+  assert.deepEqual(requestTools('claude-opus-4-8', { search: false }), TOOLS);          // the switch sends everything, as before
+  // every tool that is not loaded is named in the rules, so the model knows to look for it
+  for (const t of TOOLS.filter((x) => !CORE_TOOLS.has(x.name))) assert.ok(RULES.includes(`${t.name} — `), t.name);
+  assert.equal(toolCatalog().split('\n').length, TOOLS.length - CORE_TOOLS.size);
 });

@@ -106,8 +106,13 @@ export const env = {
     pass: process.env.SECRETARY_MAIL_PASS || '',
     owner: process.env.SECRETARY_MAIL_OWNER || '',
     fromName: process.env.SECRETARY_MAIL_FROM_NAME || '',
-    // The provider-run web search for the secretary; '0' switches it off.
-    webSearch: process.env.SECRETARY_WEB_SEARCH !== '0',
+    // The provider-run web search for the secretary. OFF unless SECRETARY_WEB_SEARCH=1:
+    // the WhatsApp secretary is for Zimna's own work (owner's decision 2026-12-14 —
+    // every message paid for the search tool's 5,600 tokens, and a searched one ~₪2).
+    webSearch: process.env.SECRETARY_WEB_SEARCH === '1',
+    // Rarely used tools are found on demand instead of being sent with every message
+    // (services/secretary.js requestTools); '0' sends them all, as before.
+    toolSearch: process.env.SECRETARY_TOOL_SEARCH !== '0',
   },
   smtp: {
     host: process.env.SMTP_HOST || '',

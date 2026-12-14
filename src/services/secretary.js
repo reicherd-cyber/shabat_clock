@@ -231,6 +231,28 @@ export const TOOLS = [
   ...PERSONAL_TOOLS,
 ];
 
+// ── what is sent with each message ───────────────────────────────────
+// Sixty tool definitions cost ~15,000 tokens on every message that finds the
+// prompt cache cold (₪0.55 a message, 2026-12-14). So only the everyday tools are
+// loaded; the others are declared with defer_loading and the model finds them with
+// the provider's tool search when a request needs one (their names and one line
+// each are listed in the rules, so it knows what exists). SECRETARY_TOOL_SEARCH=0
+// sends everything, as before.
+export const CORE_TOOLS = new Set([
+  'find_contacts', 'lead_details', 'customer_details', 'list_open_orders', 'finance_summary', 'list_tasks', 'list_support', 'system_status',
+  'create_lead', 'create_order', 'add_payment', 'add_finance_entry', 'create_task', 'update_task', 'reply_to_ticket',
+  'customer_devices_command', 'device_details', 'call_customer', 'save_note', 'set_reminder',
+]);
+const TOOL_SEARCH = { type: 'tool_search_tool_regex_20251119', name: 'tool_search_tool_regex' };
+export function requestTools(model, { search = env.secretaryMail.toolSearch } = {}) {
+  const web = webSearchTool(model);
+  if (!search) return [...TOOLS, ...web];
+  return [...TOOLS.map((t) => (CORE_TOOLS.has(t.name) ? t : { ...t, defer_loading: true })), TOOL_SEARCH, ...web];
+}
+// One line per tool that is not loaded: its name and the head of its description. Pure.
+export const toolCatalog = (tools = TOOLS) => tools.filter((t) => !CORE_TOOLS.has(t.name))
+  .map((t) => `${t.name} — ${String(t.description).split(/[.:(]/)[0].trim().slice(0, 70)}`).join('\n');
+
 // ── the tools' bodies ────────────────────────────────────────────────
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
 const dateOr = (d, fallback) => (ISO.test(String(d || '')) ? d : fallback);
@@ -519,7 +541,7 @@ async function runRead(name, input, ctx) {
 }
 
 // ── the model ─────────────────────────────────────────────────────────
-export const RULES = `את/ה המזכיר/ה האישי/ת של מנהל-העל של זימנא — גם של המשרד וגם שלו עצמו, לכל דבר שהוא מבקש, בעבודה ומחוצה לה (שעון שבת חכם: בקרים לדוד, פלטה ותאורה עם תזמונים לשבת, מכירה והתקנה ללקוחות בישראל). מנהל-העל כותב לך בוואטסאפ כמו למזכירה אנושית — בעברית חופשית, לפעמים הודעה קולית שתומללה (עם שגיאות תמלול), לפעמים חצי משפט שממשיך את ההודעה הקודמת.
+export const RULES = `את/ה המזכיר/ה של משרד זימנא (שעון שבת חכם: בקרים לדוד, פלטה ותאורה עם תזמונים לשבת, מכירה והתקנה ללקוחות בישראל). מנהל-העל כותב לך בוואטסאפ כמו למזכירה אנושית — בעברית חופשית, לפעמים הודעה קולית שתומללה (עם שגיאות תמלול), לפעמים חצי משפט שממשיך את ההודעה הקודמת.
 
 התפקיד: להבין מה המנהל רוצה ולבצע, בעזרת הכלים — ליד חדש, הזמנה, תשלום, הכנסה/הוצאה, משימה/תזכורת, תשובה לפנייה, פתיחת חשבון לקוח חדש במערכת, שיוך מכשיר ללקוח לפי MAC, בירור על לקוח או על המערכת, וכל שאר מה שמנהל-על עושה בפאנל (סעיפים 12–18). יש לך גישה מלאה; כל פעולה נרשמת על שם המנהל.
 
@@ -538,7 +560,9 @@ export const RULES = `את/ה המזכיר/ה האישי/ת של מנהל-העל
 10. פקודה למכשירים של המנהל עצמו ("כבה את הדוד", "הדלק פלטה בשש") — my_devices_command, גם היא אחרי אישור.
 11. את/ה לא שער הכניסה. אם את/ה עונה — מצב מנהל כבר פעיל ואומת על ידי המערכת. לעולם אל תבקש/י קוד, סיסמה או אימות, אל תודיע/י ש"מצב מנהל הופעל", ואל תסביר/י איך הכניסה עובדת — על שאלות כאלה ענה/י: "מצב מנהל כבר פעיל; לכניסה בטביעת אצבע כותבים לקוח ואז מנהל". קוד שהמנהל שלח בטעות — אל תחזור/י עליו.
 ${OFFICE_RULES}
-${PERSONAL_RULES}`;
+${PERSONAL_RULES}${env.secretaryMail.toolSearch ? `
+כלים: רק הכלים היומיומיים טעונים. כל כלי אחר שמוזכר בכללים קיים — מוצאים אותו עם tool_search_tool_regex (ביטוי רגולרי על שם הכלי, למשל "device|stock" או "quote") ואז קוראים לו כרגיל, באותו תור. לא לומר למנהל שכלי "לא זמין" לפני שחיפשת אותו. הכלים שאינם טעונים (שם — מה הוא עושה):
+${toolCatalog()}` : ''}`;
 
 async function contextBlock(admin) {
   const p = localParts(new Date(), 'Asia/Jerusalem');
@@ -599,7 +623,8 @@ export async function secretaryTurn({ admin, phone, userId = null, text, exclude
     { type: 'text', text: `${await contextBlock(admin)}\n${await personalContext(admin)}` },
   ];
   // Our own tools, plus the web search the model provider runs itself (no body here).
-  let tools = [...TOOLS, ...webSearchTool(model)];
+  let tools = requestTools(model);
+  let plainTools = false;
   let pauses = 0;
   const messages = [...(history ?? await loadHistory({ phone, excludeWaId })), { role: 'user', content: clean }];
   // The reply is the text of the LAST model response: what it writes before a
@@ -611,9 +636,10 @@ export async function secretaryTurn({ admin, phone, userId = null, text, exclude
       resp = await client.messages.create({ model, max_tokens: 1500, ...quickAnswerParams(model), system, tools, messages });
     } catch (e) {
       console.error('[secretary] model call failed:', e.message);
-      // The provider refused the request itself and the web search was part of it:
-      // the office must not go down with the search — once more with our own tools only.
-      if (e?.status === 400 && tools.length > TOOLS.length) { tools = TOOLS; round -= 1; continue; }
+      // The provider refused the request itself, and the tool search / web search were
+      // part of it: the office must not go down with them — once more with our own
+      // tools only, all of them loaded.
+      if (e?.status === 400 && !plainTools) { plainTools = true; tools = TOOLS; round -= 1; continue; }
       return plain(replies.length ? replies.join('\n') : 'המזכירה לא זמינה כרגע, נסו שוב בעוד רגע');
     }
     logUsage({ admin: ctx.admin, source, text: clean, model, usage: resp.usage });
