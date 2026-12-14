@@ -273,3 +273,37 @@ test('only the everyday tools travel with each message; the rest are declared an
   for (const t of TOOLS.filter((x) => !CORE_TOOLS.has(x.name))) assert.ok(RULES.includes(`${t.name} — `), t.name);
   assert.equal(toolCatalog().split('\n').length, TOOLS.length - CORE_TOOLS.size);
 });
+
+test('shortcut base: only a single read with fixed arguments is remembered, and only once the same words agree twice', async () => {
+  const s = await import('../src/services/secretaryShortcuts.js');
+  // the same question, however it is punctuated
+  assert.equal(s.normalizeQuery('  מה יש בַּמלאי?? 📦 '), 'מה יש במלאי');
+  assert.equal(s.normalizeQuery('מה יש במלאי'), s.normalizeQuery('מה יש במלאי?'));
+  assert.equal(s.normalizeQuery('Open Orders!'), 'open orders');
+  const tool = (name) => TOOLS.find((t) => t.name === name);
+  // fixed arguments only
+  assert.equal(s.replayable(tool('stock'), {}, true), true);
+  assert.equal(s.replayable(tool('list_tasks'), { only: 'overdue' }, true), true);              // one of the tool's own choices
+  assert.equal(s.replayable(tool('list_support'), { status: 'new', limit: 10 }, true), true);
+  assert.equal(s.replayable(tool('email_log'), { only_failed: true }, true), true);
+  assert.equal(s.replayable(tool('find_contacts'), { q: 'כהן' }, true), false);                 // a name depends on the moment
+  assert.equal(s.replayable(tool('customer_details'), { user_id: 7 }, true), false);            // an id
+  assert.equal(s.replayable(tool('finance_summary'), { from: '2026-12-01', to: '2026-12-14' }, true), false); // dates move
+  assert.equal(s.replayable(tool('list_tasks'), { q: 'לוי' }, true), false);
+  assert.equal(s.replayable(tool('stock'), { anything: 1 }, true), false);                      // not an argument of the tool
+  assert.equal(s.replayable(tool('create_task'), { title: 'x' }, false), false);                // never a write
+  assert.equal(s.replayable(undefined, {}, true), false);                                       // a tool that no longer exists
+  // twice the same → active; a different plan resets and counts a conflict; two conflicts block
+  let row = s.nextState(null, 'stock', {});
+  assert.deepEqual([row.seen, row.conflicts, s.isActive(row)], [1, 0, false]);
+  row = s.nextState(row, 'stock', {});
+  assert.deepEqual([row.seen, s.isActive(row)], [2, true]);
+  row = s.nextState(row, 'list_devices', { only: 'offline' });
+  assert.deepEqual([row.tool, row.seen, row.conflicts, s.isActive(row)], ['list_devices', 1, 1, false]);
+  row = s.nextState(row, 'list_devices', { only: 'offline' });
+  assert.equal(s.isActive(row), true);
+  row = s.nextState(row, 'stock', {});
+  row = s.nextState(row, 'stock', {});
+  assert.deepEqual([row.conflicts, s.isActive(row)], [2, false]);                               // words that keep meaning different things
+  assert.equal(s.planKey('list_support', { status: 'new', limit: 5 }), s.planKey('list_support', { limit: 5, status: 'new' }));
+});

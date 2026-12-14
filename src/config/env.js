@@ -113,6 +113,10 @@ export const env = {
     // Rarely used tools are found on demand instead of being sent with every message
     // (services/secretary.js requestTools); '0' sends them all, as before.
     toolSearch: process.env.SECRETARY_TOOL_SEARCH !== '0',
+    // The shortcut base (services/secretaryShortcuts.js): a repeated question is
+    // answered from its remembered plan, phrased by this small model. '0' switches it off.
+    shortcuts: process.env.SECRETARY_SHORTCUTS !== '0',
+    shortcutModel: process.env.SECRETARY_SHORTCUT_MODEL || 'claude-haiku-5-5',
   },
   smtp: {
     host: process.env.SMTP_HOST || '',

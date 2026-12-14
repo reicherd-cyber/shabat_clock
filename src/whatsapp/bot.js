@@ -524,7 +524,7 @@ async function handleInboundNow(msg) {
     try {
       const media = await downloadMedia(msg.media.id, { maxBytes: IMAGE_MAX_BYTES });
       const read = await readMacFromImage({ buffer: media.buffer, mime: media.mime || msg.media.mime });
-      logSecretaryUsage({ admin: { ...admin, phone }, source: 'whatsapp-image', text: '[image]', model: read.model, usage: read.usage });
+      logSecretaryUsage({ admin: { ...admin, phone }, source: 'whatsapp', text: '[תמונה — קריאת MAC]', model: read.model, usage: read.usage });
       note = read.macs.length === 1 ? `[צורפה תמונה. MAC שנקרא מהתמונה: ${read.macs[0].toUpperCase()}]`
         : read.macs.length > 1 ? `[צורפה תמונה. נקראו ממנה כמה כתובות MAC: ${read.macs.map((m) => m.toUpperCase()).join(', ')}]`
           : '[צורפה תמונה, אבל לא נמצאה בה כתובת MAC קריאה]';

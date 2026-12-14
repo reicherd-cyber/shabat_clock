@@ -34,6 +34,7 @@ import { runNluActions } from './nluExec.js';
 import { adminByPhone, assertAdminLive, todayStr } from './adminAssistant.js';
 import { isLockedDown } from '../monitor/guardian.js';
 import { PERSONAL_TOOLS, PERSONAL_READS, PERSONAL_DRY_IDS, PERSONAL_RULES, PERSONAL_HELP, isPersonalTool, preparePersonal, runPersonal, describePersonalProposal, describePersonalResult, personalContext, webSearchTool } from './secretaryPersonal.js';
+import { tryShortcut, learnFromTurn } from './secretaryShortcuts.js';
 import { OFFICE_TOOLS, OFFICE_READS, OFFICE_DRY_IDS, OFFICE_RULES, OFFICE_HELP, isOfficeTool, prepareOffice, runOffice, describeOfficeProposal, describeOfficeResult } from './secretaryOffice.js';
 
 const LOCKED_MSG = '🔒 ממשק הניהול נעול על ידי שומר המערכת. ראו את המייל ששלח למנהלי-העל, או שחררו מהשרת (node scripts/guardian.mjs unlock).';
@@ -603,7 +604,7 @@ const clip = (v) => { const s = JSON.stringify(v, (k, x) => (x instanceof Date ?
 // Returns { text, proposed, proposals }: proposed = writes were asked for; the
 // text then ends with their read-back and "לאשר?", and `proposals` is what
 // the channel stores and hands to executeProposals() on the admin's yes.
-export async function secretaryTurn({ admin, phone, userId = null, text, excludeWaId = null, source = 'whatsapp', dryRun = false, history = null, onTool = null }) {
+export async function secretaryTurn({ admin, phone, userId = null, text, excludeWaId = null, source = 'whatsapp', dryRun = false, history = null, onTool = null, shortcuts = env.secretaryMail.shortcuts }) {
   const clean = String(text || '').trim().slice(0, 2000);
   const plain = (t) => ({ text: t, proposed: false, proposals: [] });
   if (!clean) return plain('מה לעשות?');
@@ -615,9 +616,22 @@ export async function secretaryTurn({ admin, phone, userId = null, text, exclude
   assertAdminLive(admin, await adminByPhone(phone));
   if (await isLockedDown()) return plain(LOCKED_MSG);
 
-  const ctx = { admin: { ...admin, phone }, actor: `admin:${admin.id}`, who: { type: 'admin', id: admin.id }, userId, phone, source, dryRun, proposals: [] };
-  const client = new Anthropic({ apiKey: env.anthropic.apiKey });
+  const ctx = { admin: { ...admin, phone }, actor: `admin:${admin.id}`, who: { type: 'admin', id: admin.id }, userId, phone, source, dryRun, proposals: [], calls: [] };
   const model = env.anthropic.model;
+  // A question asked before, whose plan is remembered (services/secretaryShortcuts.js):
+  // its one read tool runs fresh and a small model words the result — the large
+  // model and its rules are not called at all. Anything else takes the path below.
+  const findTool = (n) => TOOLS.find((t) => t.name === n);
+  const isRead = (n) => READ_TOOLS.has(n);
+  if (shortcuts) {
+    const fast = await tryShortcut({
+      text: clean, findTool, isRead, run: (n, i) => runRead(n, i, ctx),
+      // nlu_usage.source takes the channel only; a shortcut answer is told apart by its model (the small one)
+      logUsage: (m, usage) => logUsage({ admin: ctx.admin, source, text: clean, model: m, usage }),
+    });
+    if (fast) return plain(toWhatsApp(fast));
+  }
+  const client = new Anthropic({ apiKey: env.anthropic.apiKey });
   const system = [
     { type: 'text', text: RULES, cache_control: { type: 'ephemeral' } },
     { type: 'text', text: `${await contextBlock(admin)}\n${await personalContext(admin)}` },
@@ -658,6 +672,7 @@ export async function secretaryTurn({ admin, phone, userId = null, text, exclude
     messages.push({ role: 'assistant', content: resp.content });
     const results = [];
     for (const c of calls) {
+      ctx.calls.push({ name: c.name, input: c.input || {} });
       try {
         const out = await runTool(c.name, c.input || {}, ctx);
         console.log(`[secretary] ${admin.id} ${c.name}${dryRun ? ' (dry run)' : ''} ${JSON.stringify(c.input).slice(0, 200)}`);
@@ -672,6 +687,9 @@ export async function secretaryTurn({ admin, phone, userId = null, text, exclude
     if (round === MAX_TOOL_ROUNDS) replies.push('(עצרתי אחרי הרבה צעדים — אם משהו לא הושלם, כתבו שוב)');
   }
   const answer = toWhatsApp(replies.join('\n'));
+  // What this turn teaches the shortcut base: one read tool with fixed arguments is a
+  // plan worth remembering for these words (a dry run teaches nothing).
+  if (shortcuts && !dryRun) learnFromTurn({ text: clean, calls: ctx.calls, proposed: ctx.proposals.length > 0, findTool, isRead });
   if (!ctx.proposals.length) return { text: answer || 'בוצע.', proposed: false, proposals: [] };
   // The read-back is generated from the recorded calls, not by the model: the
   // admin approves exactly what will run. The model's own line is context.
