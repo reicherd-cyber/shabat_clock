@@ -36,9 +36,11 @@ export const sumitMode = (env = process.env) => (String(env.SUMIT_MODE || '').tr
 // release their claim / record nothing), unlike a request that left and got no answer.
 const notSent = (msg) => errors.validation(msg);
 
-// One API call. A refusal (Status ≠ 0) is a validation error carrying Sumit's own
-// message — nothing was done. No answer / a broken answer is a plain Error: the
-// request may have been carried out, so callers must treat the outcome as unknown.
+// One API call. A refusal (Status 1, a business error) is a validation error carrying
+// Sumit's own message — nothing was done; it is marked `sumitRefused`. Anything else
+// that is not a clean answer — no answer, a broken one, or Status 2 (a technical error
+// on Sumit's side, which can follow a request that WAS carried out) — is a plain Error:
+// callers must treat the outcome as unknown.
 export async function sumit(path, body = {}, { timeoutMs = 25_000 } = {}) {
   if (!sumitConfigured()) throw notSent('סאמיט לא מוגדרת בשרת (חסרים SUMIT_COMPANY_ID / SUMIT_API_KEY)');
   let res;
@@ -52,7 +54,12 @@ export async function sumit(path, body = {}, { timeoutMs = 25_000 } = {}) {
   }
   const j = await res.json().catch(() => null);
   if (!j || typeof j.Status !== 'number') throw new Error(`Sumit ${path}: HTTP ${res.status}, unreadable answer`);
-  if (j.Status !== 0) throw errors.validation(`סאמיט דחתה את הבקשה: ${j.UserErrorMessage || j.TechnicalErrorDetails || `Status ${j.Status}`}`);
+  if (j.Status === 1) {
+    const e = errors.validation(`סאמיט דחתה את הבקשה: ${j.UserErrorMessage || j.TechnicalErrorDetails || 'Status 1'}`);
+    e.sumitRefused = true;
+    throw e;
+  }
+  if (j.Status !== 0) throw new Error(`Sumit ${path}: technical error (Status ${j.Status}) ${j.UserErrorMessage || j.TechnicalErrorDetails || ''}`.trim());
   return j.Data ?? {};
 }
 
@@ -267,12 +274,22 @@ async function issue(type, body, { ref = null, recover = false } = {}) {
   return result(data, type, mode);
 }
 
+// Building the request happens before anything is sent: whatever goes wrong there is
+// "nothing was sent", never "the document may exist".
+function built(make) {
+  try { return make(); } catch (e) {
+    if (e instanceof ApiError) throw e;
+    throw notSent(`המסמך לא הופק — שגיאה בהכנת הבקשה לסאמיט: ${e.message}`);
+  }
+}
+
 export async function sumitInvoiceReceipt({ order, lead, amount, method, paidOn = null, reference = null, card = null, ref = null, recover = false }) {
-  return issue(SUMIT_DOC.invoiceReceipt, invoiceReceiptBody({ order, lead, amount, method, paidOn, reference, card, ref }), { ref, recover });
+  const body = built(() => invoiceReceiptBody({ order, lead, amount, method, paidOn, reference, card, ref }));
+  return issue(SUMIT_DOC.invoiceReceipt, body, { ref, recover });
 }
 // A proforma carries no reference: a second one is harmless (it is a request to pay,
 // not a posting), so a lost answer is simply reported as unknown.
 export async function sumitProforma({ order, lead, due }) {
-  const doc = await issue(SUMIT_DOC.proforma, proformaBody({ order, lead, due }));
+  const doc = await issue(SUMIT_DOC.proforma, built(() => proformaBody({ order, lead, due })));
   return { ...doc, amount: round2(due) };
 }

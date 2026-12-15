@@ -9,7 +9,8 @@ const {
   accountKind, modeProblem, sumitMode, sumitConfigured, SUMIT_TEST_DEALER, SUMIT_DOC,
 } = await import('../src/services/sumit.js');
 const { invoiceProvider } = await import('../src/services/invoiceProvider.js');
-const { cardInvoiceAction, docRef, docColumns } = await import('../src/services/invoicing.js');
+const { cardInvoiceAction, docRef, docColumns, docParty, sweepPick } = await import('../src/services/invoicing.js');
+const { sumit, sumitInvoiceReceipt } = await import('../src/services/sumit.js');
 
 const ITEMS = JSON.stringify([
   { key: 'c2-install', label: 'שעון שבת חכם — 2 ערוצים כולל התקנה', qty: 1, unit: 2000, total: 2000 },
@@ -173,4 +174,52 @@ test('closingHtml: the total in a highlighted box, formatted as money, with the 
   assert.match(closingHtml(762.5, 'x'), /&#8362;762.50/);
   assert.match(invoiceReceiptBody({ order: ORDER, lead: LEAD, amount: 1000, method: 'cash' }).Details.ClosingTextHTML, /&#8362;1,000.00.*סה"כ שולם/);
   assert.match(proformaBody({ order: ORDER, lead: LEAD, due: 600 }).Details.ClosingTextHTML, /&#8362;600.00.*סה"כ לתשלום/);
+});
+
+test('docParty: on a test server a real customer address is dropped unless it is allow-listed', () => {
+  const allowOnly = (a) => a === 'me@zimna.co.il';
+  assert.equal(docParty({ id: 1, name: 'א', email: 'customer@example.com' }, allowOnly).email, '');
+  assert.equal(docParty({ id: 1, name: 'א', email: 'me@zimna.co.il' }, allowOnly).email, 'me@zimna.co.il');
+  assert.equal(docParty({ id: 1, name: 'א', email: 'customer@example.com' }, () => true).email, 'customer@example.com'); // production
+  const b = invoiceReceiptBody({ order: ORDER, lead: docParty(LEAD, () => false), amount: 1000, method: 'cash' });
+  assert.equal(b.Details.SendByEmail, undefined);
+  assert.equal(b.Details.Customer.EmailAddress, undefined);
+});
+
+test('sweepPick: payments given up on and test charges on the real Sumit do not hide the ones behind them', () => {
+  const rows = [{ id: 1, mode: 'live' }, { id: 2, mode: 'test' }, { id: 3, mode: 'live' }, { id: 4, mode: 'live' }];
+  assert.deepEqual(sweepPick(rows, 'live', (id) => id === 1).map((r) => r.id), [3, 4]);
+  assert.deepEqual(sweepPick(rows, 'test', () => false).map((r) => r.id), [1, 2, 3, 4]); // a real charge on a test Sumit stays in: it must keep raising its alert
+});
+
+test('sumit(): only a business error is a refusal; a technical error means the outcome is unknown', async () => {
+  const realFetch = globalThis.fetch;
+  const env = { id: process.env.SUMIT_COMPANY_ID, key: process.env.SUMIT_API_KEY };
+  process.env.SUMIT_COMPANY_ID = '1'; process.env.SUMIT_API_KEY = 'k';
+  const answer = (body) => { globalThis.fetch = async () => ({ status: 200, json: async () => body }); };
+  try {
+    answer({ Status: 1, UserErrorMessage: 'מספר עוסק שגוי' });
+    await assert.rejects(sumit('/x/'), (e) => e.code === 'VALIDATION' && e.sumitRefused === true);
+    answer({ Status: 2, TechnicalErrorDetails: 'boom' });
+    await assert.rejects(sumit('/x/'), (e) => !e.code && /technical error/.test(e.message));
+    answer({ Status: 0, Data: { ok: 1 } });
+    assert.deepEqual(await sumit('/x/'), { ok: 1 });
+    globalThis.fetch = async () => { throw new Error('socket hang up'); };
+    await assert.rejects(sumit('/x/'), (e) => !e.code && /no answer/.test(e.message));
+  } finally {
+    globalThis.fetch = realFetch;
+    if (env.id === undefined) delete process.env.SUMIT_COMPANY_ID; else process.env.SUMIT_COMPANY_ID = env.id;
+    if (env.key === undefined) delete process.env.SUMIT_API_KEY; else process.env.SUMIT_API_KEY = env.key;
+  }
+});
+
+test('a crash while building the request is "nothing was sent", never "may exist"', async () => {
+  const realFetch = globalThis.fetch;
+  let called = false;
+  globalThis.fetch = async () => { called = true; return { status: 200, json: async () => ({ Status: 0, Data: {} }) }; };
+  try {
+    // order: null makes the body builder throw a TypeError before any request.
+    await assert.rejects(sumitInvoiceReceipt({ order: null, lead: LEAD, amount: 10, method: 'cash' }), (e) => e.code === 'VALIDATION');
+    assert.equal(called, false);
+  } finally { globalThis.fetch = realFetch; }
 });

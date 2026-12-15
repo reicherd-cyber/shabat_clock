@@ -16,6 +16,7 @@
 //    that background attempt left behind.
 import { query, withNamedLock } from '../db/pool.js';
 import { errors, ApiError } from '../config/errors.js';
+import { emailAllowed } from '../config/sandbox.js';
 import { invoiceProvider, PROVIDER_HE } from './invoiceProvider.js';
 import {
   orderWithLead, cardcomStatus, MANUAL_DOC_METHODS,
@@ -53,6 +54,15 @@ export const DOC_SET_SQL = 'doc_type = ?, doc_number = ?, doc_url = ?, doc_provi
 // limited to the document's own date, so yesterday's test document is not taken for today's.
 export const docRef = (orderId, paymentId) => `הזמנה ${Number(orderId)} · תשלום ${Number(paymentId)}`;
 
+// The party a Sumit document is made out to. On a server whose database is a copy of
+// production (the sandbox), a customer's real address is dropped unless it is on the
+// allow-list: no document is e-mailed to a real customer from a test server, and the
+// address is not stored in the test business. Pure but for the sandbox's own state.
+export function docParty(lead, allowed = emailAllowed) {
+  const email = String(lead?.email || '').trim();
+  return email && !allowed(email) ? { ...lead, email: '' } : lead;
+}
+
 // The payment row behind an invoice: its reference, and the card it was paid with.
 async function paymentFacts(paymentId) {
   if (!paymentId) return { ref: null, card: null };
@@ -76,7 +86,7 @@ export async function createManualDocument({ orderId, amount, method, paidOn, re
     if (!found) throw errors.notFound();
     const facts = await paymentFacts(paymentId);
     args = {
-      order: found.order, lead: found.lead, amount, method, paidOn, reference,
+      order: found.order, lead: docParty(found.lead), amount, method, paidOn, reference,
       card: method === 'credit' ? facts.card : null, ref: facts.ref, recover: Boolean(recover && facts.ref),
     };
   } catch (e) {
@@ -98,7 +108,7 @@ export async function createProformaDocument({ orderId }) {
   if (!(due > 0)) throw errors.validation('ההזמנה כבר שולמה במלואה — אין יתרה לחשבון עסקה');
   let doc;
   try {
-    doc = await sumitProforma({ order, lead, due });
+    doc = await sumitProforma({ order, lead: docParty(lead), due });
   } catch (e) {
     if (e instanceof ApiError) throw e;
     console.error(`[sumit] proforma outcome unknown for order ${order.id}: ${e.message}`);
@@ -171,20 +181,23 @@ export async function issueCardDocument(paymentId, { recover = false } = {}) {
   return r.value;
 }
 
-// How many times this process has tried each card payment's invoice — a payment Sumit
-// keeps refusing is not asked about every few minutes for two days (calls are metered).
-const attempts = new Map();
-const MAX_ATTEMPTS = 3;
+// How many times Sumit itself REFUSED each card payment's invoice in this process — a
+// payment it keeps refusing is not asked about every few minutes for two days (calls
+// are metered). Only real refusals count: an attempt that never reached Sumit (it was
+// down, the order was busy) must not use up the payment's chances.
+const refusals = new Map();
+const MAX_REFUSALS = 3;
+export const gaveUp = (paymentId) => (refusals.get(Number(paymentId)) || 0) >= MAX_REFUSALS;
 
 // issueCardDocument for callers that must not wait and must not fail (the Cardcom
 // webhook, the customer's return page, the sweep): never throws; a failure is logged
 // and the office is told once per payment.
 export async function issueCardDocumentSoon(paymentId, { orderId = null, amount = null, test = false, recover = false } = {}) {
   const id = Number(paymentId);
-  attempts.set(id, (attempts.get(id) || 0) + 1);
   try {
     return await issueCardDocument(id, { recover });
   } catch (e) {
+    if (e?.sumitRefused) refusals.set(id, (refusals.get(id) || 0) + 1);
     console.error(`[invoice] card payment ${id}${orderId ? ` (order ${orderId})` : ''} has NO invoice: ${e.message}`);
     try {
       const m = await import('../monitor/health.js');
@@ -195,6 +208,11 @@ export async function issueCardDocumentSoon(paymentId, { orderId = null, amount 
   }
 }
 
+// Pure: of the candidate rows, the ones a sweep should really try.
+export function sweepPick(rows, sumitModeNow, isGivenUp = gaveUp) {
+  return (rows || []).filter((r) => !isGivenUp(r.id) && cardInvoiceAction(r.mode, sumitModeNow) !== 'skip');
+}
+
 // Card payments of the last two days that still have no invoice — the background
 // attempt died with the process, was refused, or got no answer. Runs from the minute
 // loop's Cardcom sweep, at most every 10 minutes, a few rows at a time.
@@ -203,17 +221,22 @@ export async function sweepCardInvoices({ everyMs = 10 * 60_000, now = Date.now(
   if (invoiceProvider() !== 'sumit' || !sumitConfigured()) return;
   if (now - lastSweepAt < everyMs) return;
   lastSweepAt = now;
+  // One row per payment (a payment may have more than one page row), and more rows
+  // than one run handles: payments that are skipped — given up on, or test charges on
+  // the real Sumit — must not fill the run and hide the ones behind them.
   const rows = await query(
-    `SELECT p.id, p.order_id, p.amount, t.mode
-       FROM crm_payments p JOIN cardcom_transactions t ON t.payment_id = p.id
-      WHERE p.deleted_at IS NULL AND p.method = 'credit' AND p.doc_number IS NULL
+    `SELECT p.id, p.order_id, p.amount,
+            (SELECT t.mode FROM cardcom_transactions t WHERE t.payment_id = p.id ORDER BY t.id DESC LIMIT 1) AS mode
+       FROM crm_payments p
+      WHERE p.deleted_at IS NULL AND p.method = 'credit' AND p.cardcom_tx_id IS NOT NULL AND p.doc_number IS NULL
         AND (p.doc_type IS NULL OR p.doc_type = 'issuing')
         AND p.created_at < UTC_TIMESTAMP() - INTERVAL 3 MINUTE
         AND p.created_at > UTC_TIMESTAMP() - INTERVAL 2 DAY
-      ORDER BY p.id LIMIT 5`);
-  for (const r of rows) {
-    if ((attempts.get(Number(r.id)) || 0) >= MAX_ATTEMPTS) continue;
-    if (cardInvoiceAction(r.mode, sumitMode()) === 'skip') continue;
+      ORDER BY p.id LIMIT 200`);
+  let tried = 0;
+  for (const r of sweepPick(rows, sumitMode())) {
+    if (tried >= 5) break;
+    tried += 1;
     await issueCardDocumentSoon(r.id, { orderId: r.order_id, amount: Number(r.amount), test: r.mode === 'test', recover: true });
   }
 }
