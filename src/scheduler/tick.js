@@ -674,6 +674,7 @@ async function kickAllShellySync(reason, { exclude = [], onlineOnly = false } = 
 
 let timer = null;
 let lastZmanimDay = null;
+let lastTaxLinkDay = null; // the day the Sumit ↔ Tax Authority reminder was last considered
 let running = false;
 let lastCatchUpAt = 0;
 let cardcomSweeping = false;
@@ -733,6 +734,18 @@ export function startScheduler() {
           lastZmanimDay = day;
         }
       } catch (e) { console.error('zmanim refresh:', e); }
+      // Once a day, from 08:00: remind the superadmins before Sumit's connection to the
+      // Tax Authority runs out (services/sumitTaxLink.js). Not awaited.
+      try {
+        const p = localParts(new Date(), 'Asia/Jerusalem');
+        const day = `${p.y}-${String(p.mo).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`;
+        if (p.hh >= 8 && day !== lastTaxLinkDay) {
+          lastTaxLinkDay = day;
+          import('../services/sumitTaxLink.js')
+            .then((m) => m.runTaxLinkReminder(day))
+            .catch((e) => { lastTaxLinkDay = null; console.error('sumit tax-link reminder:', e.message); });
+        }
+      } catch (e) { console.error('sumit tax-link reminder:', e); }
       try {
         // Daily alert digest: once per Jerusalem day, at/after alerts.digest_hour,
         // email the routine events (reboots, firmware) accumulated since the last
