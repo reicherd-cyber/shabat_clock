@@ -10,7 +10,7 @@
 // be checked and approved by a person before it counts for anything.
 import { query } from '../db/pool.js';
 import { ApiError } from '../config/errors.js';
-import { uploadInvoice, readInvoice, sniffFile } from './supplierInvoices.js';
+import { uploadInvoice, readAndMerge, sniffFile } from './supplierInvoices.js';
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const MAX_FILES = 10;
@@ -40,7 +40,11 @@ export function senderOf(parsed) {
 
 // Pure: the answer mailed back to the sender.
 export function emailAnswer(results, url) {
-  const ok = results.filter((r) => r.ok);
+  const stored = results.filter((r) => r.ok);
+  // Several files of one invoice (an invoice and its receipt) are one line.
+  const byInvoice = new Map();
+  for (const r of stored) { const e = byInvoice.get(r.invoice.id) || { ...r, files: 0 }; e.files += 1; e.invoice = r.invoice; byInvoice.set(r.invoice.id, e); }
+  const ok = [...byInvoice.values()];
   const bad = results.filter((r) => !r.ok);
   const lines = [];
   if (!results.length) lines.push('לא מצאתי במייל קובץ PDF או תמונה של חשבונית, ולכן לא נשמר דבר.');
@@ -49,7 +53,8 @@ export function emailAnswer(results, url) {
     for (const r of ok) {
       const i = r.invoice;
       const what = [i.supplier_name, i.invoice_number && `חשבונית ${i.invoice_number}`, i.amount != null && `₪${Number(i.amount).toLocaleString('he-IL', { minimumFractionDigits: 2 })}`].filter(Boolean).join(' · ');
-      lines.push(`• ${what || i.file_name}${i.ai_note ? ` (${i.ai_note})` : ''}`);
+      const extra = r.files > 1 ? ` — ${r.files} קבצים של אותה חשבונית` : i.merged ? ' — צורף לחשבונית שכבר קיימת' : '';
+      lines.push(`• ${what || i.file_name}${extra}${i.ai_note ? ` (${i.ai_note})` : ''}`);
     }
   }
   for (const r of bad) lines.push(`• ${r.name}: לא נשמר — ${r.error}`);
@@ -90,7 +95,7 @@ export async function receiveInvoiceEmail(raw) {
 export async function readStored(out) {
   for (const r of out.results) {
     if (!r.ok) continue;
-    try { r.invoice = await readInvoice(r.invoice.id, `admin:${out.adminId}`); } catch (e) { console.error(`[supplier-invoice] reading emailed draft ${r.invoice.id}: ${e.message}`); }
+    try { r.invoice = await readAndMerge(r.invoice.id, `admin:${out.adminId}`); } catch (e) { console.error(`[supplier-invoice] reading emailed draft ${r.invoice.id}: ${e.message}`); }
   }
   return out;
 }

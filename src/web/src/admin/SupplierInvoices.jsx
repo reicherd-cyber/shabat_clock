@@ -22,8 +22,8 @@ function periodBounds(period, fromDate, toDate) {
   return out;
 }
 
-async function fetchFile(id) {
-  const res = await fetch(`/api/v1/admin/finance/invoices/${id}/file`, { headers: { Authorization: `Bearer ${tokens.admin}` } });
+async function fetchFile(id, f = 0) {
+  const res = await fetch(`/api/v1/admin/finance/invoices/${id}/file${f ? `?f=${f}` : ''}`, { headers: { Authorization: `Bearer ${tokens.admin}` } });
   if (!res.ok) throw new Error((await res.json().catch(() => ({})))?.error?.message || `HTTP ${res.status}`);
   return URL.createObjectURL(await res.blob());
 }
@@ -93,9 +93,15 @@ export default function SupplierInvoices() {
     setOpen(r); setForm(formOf(r)); setNotice(null); setConfirm(null);
     setFileUrl((u) => { if (u) URL.revokeObjectURL(u); return null; });
     fetchFile(r.id).then(setFileUrl).catch(() => setFileUrl(null));
+    // the full row: every file of the invoice (an invoice and its receipt are one row)
+    adminApi.get(`/finance/invoices/${r.id}`).then((full) => setOpen((o) => (o && o.id === r.id ? { ...o, files: full.files } : o))).catch(() => {});
   };
   const close = () => { setOpen(null); setForm(null); setConfirm(null); setFileUrl((u) => { if (u) URL.revokeObjectURL(u); return null; }); };
-  const openFile = () => { if (!fileUrl) return; const a = document.createElement('a'); a.href = fileUrl; a.target = '_blank'; a.rel = 'noopener'; a.click(); };
+  const openUrl = (url) => { const a = document.createElement('a'); a.href = url; a.target = '_blank'; a.rel = 'noopener'; a.click(); };
+  const openFile = (f = 0) => {
+    if (!f) { if (fileUrl) openUrl(fileUrl); return; }
+    fetchFile(open.id, f).then((url) => { openUrl(url); setTimeout(() => URL.revokeObjectURL(url), 60_000); }).catch(setError);
+  };
 
   const pick = (e) => {
     const files = [...(e.target.files || [])];
@@ -114,7 +120,7 @@ export default function SupplierInvoices() {
       }
       setUploading(null);
       await refresh();
-      if (files.length === 1 && last) show(last);
+      if (files.length === 1 && last) { show(last); if (last.merged) setNotice({ ok: true, text: `הקובץ צורף לחשבונית הזאת, שכבר קיימת (אותו ספק ואותו מספר חשבונית) — לא נפתחה שורה נוספת.` }); }
       if (problems.length) throw new Error(problems.join(' · '));
     }).catch((err) => { setUploading(null); setError(err); });
   };
@@ -191,7 +197,7 @@ export default function SupplierInvoices() {
         <table className="w-full text-sm">
           <thead>
             <tr className="text-right text-muted border-b border-line">
-              <SortTh k="date" sort={sort} className="p-2!">תאריך</SortTh><SortTh k="supplier" sort={sort} className="p-2!">ספק</SortTh>
+              <th className="p-2 font-normal">#</th><SortTh k="date" sort={sort} className="p-2!">תאריך</SortTh><SortTh k="supplier" sort={sort} className="p-2!">ספק</SortTh>
               <SortTh k="number" sort={sort} className="p-2!">מס׳ חשבונית</SortTh><SortTh k="category" sort={sort} className="p-2!">קטגוריה</SortTh>
               <SortTh k="amount" sort={sort} className="p-2!">סכום</SortTh><th className="p-2 font-normal">תשלום</th>
               <SortTh k="status" sort={sort} className="p-2!">מצב</SortTh><SortTh k="sumit" sort={sort} className="p-2!">סאמיט</SortTh><th className="p-2"></th>
@@ -200,8 +206,14 @@ export default function SupplierInvoices() {
           <tbody>
             {rows.map((r) => (
               <tr key={r.id} className={`border-b border-line last:border-0 ${r.deleted_at ? 'opacity-50' : ''}`}>
+                <td className="p-2 text-muted">{r.id}</td>
                 <td className="p-2 whitespace-nowrap">{r.invoice_date || <span className="text-muted">—</span>}</td>
-                <td className="p-2">{r.supplier_name || <span className="text-muted">לא זוהה</span>}{r.note && <span className="block text-muted text-xs">{r.note}</span>}</td>
+                <td className="p-2">
+                  {r.supplier_name || <span className="text-muted">לא זוהה</span>}
+                  {Number(r.extra_files) > 0 && <span className="text-muted text-xs"> · {Number(r.extra_files) + 1} קבצים</span>}
+                  {(r.dup_ids || []).length > 0 && <span className="block text-off text-xs">אולי כפולה של #{r.dup_ids.join(', #')}</span>}
+                  {r.note && <span className="block text-muted text-xs">{r.note}</span>}
+                </td>
                 <td className="p-2" dir="ltr" style={{ textAlign: 'right' }}>{r.invoice_number || '—'}</td>
                 <td className="p-2">{r.category || '—'}</td>
                 <td className="p-2 whitespace-nowrap" dir="ltr" style={{ fontVariantNumeric: 'tabular-nums', textAlign: 'right' }}>{fmtNis(r.amount)}</td>
@@ -216,7 +228,7 @@ export default function SupplierInvoices() {
               </tr>
             ))}
             {data && rows.length === 0 && (
-              <tr><td colSpan={9} className="p-6 text-center text-muted">{filtering || showDeleted ? 'אין חשבוניות שמתאימות לסינון' : 'אין חשבוניות עדיין — לחצו «+ העלאת חשבונית»'}</td></tr>
+              <tr><td colSpan={10} className="p-6 text-center text-muted">{filtering || showDeleted ? 'אין חשבוניות שמתאימות לסינון' : 'אין חשבוניות עדיין — לחצו «+ העלאת חשבונית»'}</td></tr>
             )}
           </tbody>
         </table>
@@ -225,11 +237,21 @@ export default function SupplierInvoices() {
       <Modal open={!!open} onClose={close} title={open ? (open.status === 'approved' ? 'חשבונית ספק' : 'בדיקה ואישור של חשבונית') : ''}>
         {open && form && (
           <div className="space-y-3">
-            <div className="flex items-center gap-2 flex-wrap text-sm">
-              <span className="text-muted break-all">{open.file_name}</span>
-              <Button variant="ghost" className="!px-2 !py-1 text-xs" disabled={!fileUrl} onClick={openFile}>פתח את הקובץ</Button>
-              {open.status === 'draft' && <Button variant="ghost" className="!px-2 !py-1 text-xs" disabled={busy} onClick={reread}>קרא שוב מהקובץ</Button>}
+            <div className="space-y-1 text-sm">
+              {(open.files || [{ id: 0, name: open.file_name }]).map((f) => (
+                <div key={f.id} className="flex items-center gap-2 flex-wrap">
+                  <span className="text-muted break-all">{f.name}</span>
+                  <Button variant="ghost" className="!px-2 !py-1 text-xs" disabled={!f.id && !fileUrl} onClick={() => openFile(f.id)}>פתח</Button>
+                  {!f.id && open.status === 'draft' && <Button variant="ghost" className="!px-2 !py-1 text-xs" disabled={busy} onClick={reread}>קרא שוב מהקובץ</Button>}
+                </div>
+              ))}
+              {(open.files || []).length > 1 && <div className="text-muted text-xs">כמה קבצים של אותה חשבונית (למשל חשבונית וקבלה). לסאמיט נשלח הקובץ הראשון.</div>}
             </div>
+            {(open.dup_ids || []).length > 0 && (
+              <div className="text-sm rounded p-2 border border-off text-off">
+                ייתכן שזו אותה הוצאה כמו חשבונית {open.dup_ids.map((d) => `#${d}`).join(', ')} (אותו ספק, ואותו מספר חשבונית או אותו סכום ותאריך). בדקו לפני אישור, כדי שההוצאה לא תיספר פעמיים.
+              </div>
+            )}
             {fileUrl && open.file_mime !== 'application/pdf' && (
               <img src={fileUrl} alt="החשבונית" className="w-full rounded border border-line" style={{ maxHeight: 260, objectFit: 'contain' }} />
             )}
@@ -296,6 +318,7 @@ export default function SupplierInvoices() {
             <div className="text-sm">
               <b>{form.supplier_name}</b>{form.invoice_number ? ` · חשבונית ${form.invoice_number}` : ''} · {form.invoice_date} · <b dir="ltr">{fmtNis(form.amount)}</b> · {form.category}
             </div>
+            {(open.dup_ids || []).length > 0 && <div className="text-sm rounded p-2 border border-off text-off">שימו לב: ייתכן שזו אותה הוצאה כמו חשבונית {open.dup_ids.map((d) => `#${d}`).join(', ')}. אם כן — אל תאשרו את שתיהן.</div>}
             <ul className="text-sm list-disc pr-5 space-y-1">
               <li>{form.recurring_id ? 'החשבונית תשויך להוצאה הקבועה (בלי שורה נוספת בדף «הכנסות והוצאות»).' : 'ההוצאה תיכנס לדף «הכנסות והוצאות».'}</li>
               {sumitOn && form.paid_method && <li>ההוצאה תירשם בסאמיט, עם הקובץ ({methods[form.paid_method]}). אחרי זה את הפרטים משנים בסאמיט.</li>}

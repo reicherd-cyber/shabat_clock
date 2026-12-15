@@ -43,7 +43,7 @@ import { getVoiceCosts, addRate, RATE_KINDS } from '../../services/voiceCosts.js
 import { listHelpChats } from '../../services/helpChats.js';
 import { getFinance, createFinanceEntry, updateFinanceEntry, softDeleteFinanceEntry, restoreFinanceEntry } from '../../services/finance.js';
 import {
-  listInvoices, getInvoice, readInvoiceFile, uploadInvoice, readInvoice, updateInvoice, approveInvoice, sendToSumit, deleteInvoice, restoreInvoice,
+  listInvoices, getInvoice, readInvoiceFileNo, uploadInvoice, readInvoice, updateInvoice, approveInvoice, sendToSumit, deleteInvoice, restoreInvoice,
 } from '../../services/supplierInvoices.js';
 import { getPeriodClose } from '../../services/periodClose.js';
 import { recentFailureCount } from '../../services/authFailures.js';
@@ -752,19 +752,23 @@ adminRouter.post('/finance/invoices/upload', requireWrite, raw({ type: () => tru
   try {
     if (!Buffer.isBuffer(req.body)) throw errors.validation('הקובץ לא התקבל — נסו להעלות שוב');
     const r = await uploadInvoice({ bytes: req.body, name: req.query?.name, actor: adminActor(req) });
-    await audit(req, 'supplier_invoice.upload', 'supplier_invoice', r.id, { after: { file: r.file_name, size: r.file_size, read: r.ai_status } });
+    await audit(req, 'supplier_invoice.upload', 'supplier_invoice', r.id, { after: { file: r.merged ? r.merged_file : r.file_name, read: r.ai_status, attached_to_existing: Boolean(r.merged) } });
     res.status(201).json(r);
   } catch (e) { next(e); }
 });
 adminRouter.get('/finance/invoices/:id/file', async (req, res, next) => {
   try {
     const r = await getInvoice(req.params.id);
-    const buf = readInvoiceFile(r);
-    res.set('Content-Type', r.file_mime);
-    res.set('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(r.file_name)}`);
+    const f = await readInvoiceFileNo(r, Number(req.query.f) || 0); // ?f= the file's number in r.files (0 = the first)
+    res.set('Content-Type', f.mime);
+    res.set('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(f.name)}`);
     res.set('Cache-Control', 'private, no-store');
-    res.send(buf);
+    res.send(f.bytes);
   } catch (e) { next(e); }
+});
+// One invoice in full — with the list of its files.
+adminRouter.get('/finance/invoices/:id', async (req, res, next) => {
+  try { res.json(await getInvoice(req.params.id)); } catch (e) { next(e); }
 });
 adminRouter.post('/finance/invoices/:id/read', requireWrite, async (req, res, next) => {
   try { res.json(await readInvoice(req.params.id, adminActor(req))); } catch (e) { next(e); }

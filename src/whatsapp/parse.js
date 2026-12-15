@@ -173,6 +173,7 @@ export function invoiceReply(r, url) {
     r.amount != null && `סכום: ${nis(r.amount)}${r.vat != null ? ` (מתוכו מע״מ ${nis(r.vat)})` : ''}`,
     r.category && `קטגוריה: ${r.category}`,
   ].filter(Boolean);
+  if (r.merged) return `📎 הקובץ צורף לחשבונית ${r.id} שכבר קיימת (אותו ספק ואותו מספר חשבונית) — לא נפתחה שורה נוספת.\n${lines.join('\n')}\n\nלבדיקה: ${url}`;
   const head = r.ai_status === 'read' && lines.length ? `📄 החשבונית נשמרה וממתינה לאישור.\n${lines.join('\n')}` : '📄 החשבונית נשמרה, אבל לא הצלחתי לקרוא את הפרטים — צריך למלא אותם ידנית.';
   return `${head}${r.ai_note ? `\n⚠️ ${r.ai_note}` : ''}\n\nלאישור מכאן כתבו: אשר ${r.id}\n(ואם כבר שולמה: אשר ${r.id} מזומן / העברה / אשראי / צ'ק)\nלבדיקה ותיקון: ${url}`;
 }

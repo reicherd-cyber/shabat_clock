@@ -68,7 +68,7 @@ internalRouter.post('/inbound/supplier-email', raw({ type: () => true, limit: '2
     await logAction({ type: 'admin', id: out.adminId }, 'supplier_invoice.email', 'supplier_invoice', null, { after: { from: out.sender, subject: out.subject, stored: out.stored, files: out.results.length } });
     // Reading the drafts and answering the sender happen after the Worker got its answer:
     // it only needs to know the message arrived (and would reject it on a slow reply).
-    readStored(out).then(() => sendEmail({ to: out.sender, subject: `חשבוניות ספקים: ${out.stored ? `נשמרו ${out.stored}` : 'לא נשמר דבר'}`, text: emailAnswer(out.results, `${env.publicUrl}/admin/supplier-invoices`), kind: 'חשבוניות ספקים', adminId: out.adminId }))
+    readStored(out).then(() => sendEmail({ to: out.sender, subject: `חשבוניות ספקים: ${out.stored ? `התקבלו ${out.stored} קבצים` : 'לא נשמר דבר'}`, text: emailAnswer(out.results, `${env.publicUrl}/admin/supplier-invoices`), kind: 'חשבוניות ספקים', adminId: out.adminId }))
       .catch((e) => console.error('[supplier-invoice] answer email:', e.message));
     res.json({ stored: out.stored, files: out.results.length });
   } catch (e) { next(e); }

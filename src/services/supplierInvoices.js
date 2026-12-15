@@ -83,6 +83,49 @@ export function cleanFields(b = {}, partial = true) {
   return out;
 }
 
+// ── the same invoice twice ────────────────────────────────────────────────────
+// A supplier is known by its ח.פ. when there is one, else by its name (case, spacing
+// and punctuation aside). Pure.
+export function supplierKey(r) {
+  const tid = String(r?.supplier_tax_id || '').replace(/\D/g, '');
+  if (tid) return `t:${tid}`;
+  const name = String(r?.supplier_name || '').toLowerCase().replace(/[.,'"״׳\-_/()]/g, ' ').replace(/\s+/g, ' ').trim();
+  return name ? `n:${name}` : null;
+}
+const numKey = (r) => String(r?.invoice_number || '').trim().toLowerCase() || null;
+const sameMoney = (a, b) => a == null || b == null || Math.abs(Number(a) - Number(b)) < 0.005;
+
+// Pure: are these two rows the SAME invoice — to the point that a second file of it
+// (its receipt, a second scan) belongs on the first row? Same supplier, same invoice
+// number, and amounts that do not contradict each other.
+export function sameInvoice(a, b) {
+  const k = supplierKey(a);
+  return Boolean(k && k === supplierKey(b) && numKey(a) && numKey(a) === numKey(b) && sameMoney(a.amount, b.amount));
+}
+// Pure: do they LOOK like the same expense without being certain — worth a warning,
+// not a merge? Same supplier and number but different amounts; or, with no number on
+// either, same supplier, amount and date.
+export function looksDuplicate(a, b) {
+  const k = supplierKey(a);
+  if (!k || k !== supplierKey(b)) return false;
+  if (numKey(a) && numKey(b)) return numKey(a) === numKey(b);
+  if (numKey(a) || numKey(b)) return false;
+  return a.amount != null && b.amount != null && sameMoney(a.amount, b.amount) && Boolean(a.invoice_date) && a.invoice_date === b.invoice_date;
+}
+// Pure: id → ids of the other rows it may duplicate.
+export function duplicateMap(rows) {
+  const out = new Map();
+  const list = (rows || []).filter((r) => supplierKey(r));
+  for (let i = 0; i < list.length; i++) {
+    for (let j = i + 1; j < list.length; j++) {
+      if (!looksDuplicate(list[i], list[j])) continue;
+      out.set(list[i].id, [...(out.get(list[i].id) || []), list[j].id]);
+      out.set(list[j].id, [...(out.get(list[j].id) || []), list[i].id]);
+    }
+  }
+  return out;
+}
+
 // Pure: what is still missing before an invoice can be approved.
 export function missingForApproval(r) {
   const miss = [];
@@ -97,12 +140,17 @@ export function missingForApproval(r) {
 const COLS = `id, status, supplier_name, supplier_tax_id, invoice_number, DATE_FORMAT(invoice_date, '%Y-%m-%d') AS invoice_date,
   amount, vat, category, note, paid_method, DATE_FORMAT(paid_on, '%Y-%m-%d') AS paid_on, file_name, file_ext, file_mime, file_size,
   recurring_id, ai_status, ai_note, sumit_status, sumit_doc_id, sumit_mode, sumit_error, sumit_at, finance_entry_id, approved_at, approved_by,
-  created_at, created_by, updated_at, deleted_at`;
+  created_at, created_by, updated_at, deleted_at,
+  (SELECT COUNT(*) FROM supplier_invoice_files f WHERE f.invoice_id = supplier_invoices.id) AS extra_files`;
 const filePath = (r) => path.join(DIR, `${Number(r.id)}.${r.file_ext}`);
+const extraPath = (invoiceId, f) => path.join(DIR, `${Number(invoiceId)}-${Number(f.id)}.${f.file_ext}`);
+const extraFiles = (invoiceId) => query('SELECT id, file_name, file_ext, file_mime, file_size FROM supplier_invoice_files WHERE invoice_id = ? ORDER BY id', [Number(invoiceId)]);
 
 export async function getInvoice(id) {
   const [r] = await query(`SELECT ${COLS} FROM supplier_invoices WHERE id = ?`, [Number(id)]);
   if (!r) throw errors.notFound();
+  // Every file of the invoice: 0 = the first one (on the row itself), then the attached ones.
+  r.files = [{ id: 0, name: r.file_name, mime: r.file_mime, size: r.file_size }, ...(await extraFiles(r.id)).map((f) => ({ id: Number(f.id), name: f.file_name, mime: f.file_mime, size: f.file_size }))];
   return r;
 }
 
@@ -122,6 +170,10 @@ export async function listInvoices({ from, to, status, sumit, paid, category, q,
   const rows = await query(`SELECT ${COLS} FROM supplier_invoices WHERE ${cond.join(' AND ')} ORDER BY COALESCE(invoice_date, DATE(created_at)) DESC, id DESC LIMIT 1000`, params);
   const cats = await query('SELECT DISTINCT category FROM supplier_invoices WHERE deleted_at IS NULL AND category IS NOT NULL ORDER BY category');
   const [drafts] = await query("SELECT COUNT(*) AS n FROM supplier_invoices WHERE deleted_at IS NULL AND status = 'draft'");
+  // Possible duplicates are looked for among ALL live rows, whatever the filter shows.
+  const live = await query("SELECT id, supplier_name, supplier_tax_id, invoice_number, DATE_FORMAT(invoice_date, '%Y-%m-%d') AS invoice_date, amount FROM supplier_invoices WHERE deleted_at IS NULL ORDER BY id DESC LIMIT 5000");
+  const dups = duplicateMap(live);
+  for (const r of rows) r.dup_ids = r.deleted_at ? [] : (dups.get(r.id) || []);
   return {
     rows, drafts: Number(drafts?.n) || 0,
     categories: [...new Set([...CATEGORIES, ...cats.map((c) => c.category)])],
@@ -133,6 +185,13 @@ export async function listInvoices({ from, to, status, sumit, paid, category, q,
 
 export function readInvoiceFile(r) {
   try { return fs.readFileSync(filePath(r)); } catch { throw errors.notFound('FILE_MISSING', 'קובץ החשבונית לא נמצא בשרת'); }
+}
+// One file of an invoice by its number in r.files (0 = the first). Returns { bytes, name, mime }.
+export async function readInvoiceFileNo(r, fileId = 0) {
+  if (!Number(fileId)) return { bytes: readInvoiceFile(r), name: r.file_name, mime: r.file_mime };
+  const [f] = await query('SELECT id, file_name, file_ext, file_mime FROM supplier_invoice_files WHERE id = ? AND invoice_id = ?', [Number(fileId), r.id]);
+  if (!f) throw errors.notFound();
+  try { return { bytes: fs.readFileSync(extraPath(r.id, f)), name: f.file_name, mime: f.file_mime }; } catch { throw errors.notFound('FILE_MISSING', 'הקובץ לא נמצא בשרת'); }
 }
 
 // ── reading the invoice with Claude ───────────────────────────────────────────
@@ -224,7 +283,9 @@ export async function uploadInvoice({ bytes, name, actor = null, read = true }) 
   const kind = sniffFile(bytes);
   if (!kind) throw errors.validation('אפשר להעלות קובץ PDF או תמונה (JPG / PNG / WEBP) בלבד');
   const sha = crypto.createHash('sha256').update(bytes).digest('hex');
-  const [dup] = await query('SELECT id, supplier_name, invoice_number FROM supplier_invoices WHERE file_sha256 = ? AND deleted_at IS NULL LIMIT 1', [sha]);
+  const [dup] = await query(
+    `SELECT i.id, i.supplier_name, i.invoice_number FROM supplier_invoices i
+      WHERE i.deleted_at IS NULL AND (i.file_sha256 = ? OR EXISTS (SELECT 1 FROM supplier_invoice_files f WHERE f.invoice_id = i.id AND f.file_sha256 = ?)) LIMIT 1`, [sha, sha]);
   if (dup) throw new ApiError(409, 'DUPLICATE_FILE', `הקובץ הזה כבר הועלה (${[dup.supplier_name, dup.invoice_number && `חשבונית ${dup.invoice_number}`].filter(Boolean).join(' · ') || `רשומה ${dup.id}`})`);
   const ins = await query(
     'INSERT INTO supplier_invoices (file_name, file_ext, file_mime, file_size, file_sha256, created_by) VALUES (?,?,?,?,?,?)',
@@ -237,7 +298,39 @@ export async function uploadInvoice({ bytes, name, actor = null, read = true }) 
     await query('DELETE FROM supplier_invoices WHERE id = ?', [id]).catch(() => {});
     throw new Error(`could not store supplier invoice file: ${e.message}`);
   }
-  return read ? readInvoice(id, actor) : getInvoice(id);
+  return read ? readAndMerge(id, actor) : getInvoice(id);
+}
+
+// A draft that was just read: if it is the SAME invoice as a row that already exists
+// (its receipt, or a second copy), its file moves onto that row and the new row goes —
+// one purchase stays one expense. An existing DRAFT also takes whatever it was still
+// missing from the new reading (typically how it was paid, from the receipt); an
+// approved one is not touched. Returns the row to show, with `merged: true` when the
+// file was attached to an existing invoice.
+export async function mergeIfSame(fresh, actor = null) {
+  if (fresh.status !== 'draft' || !supplierKey(fresh) || !fresh.invoice_number) return fresh;
+  const others = await query(`SELECT ${COLS} FROM supplier_invoices WHERE deleted_at IS NULL AND id <> ? AND invoice_number = ? ORDER BY id`, [fresh.id, fresh.invoice_number]);
+  const into = others.find((o) => sameInvoice(o, fresh));
+  if (!into) return fresh;
+  const ins = await query(
+    'INSERT INTO supplier_invoice_files (invoice_id, file_name, file_ext, file_mime, file_size, file_sha256, created_by) SELECT ?, file_name, file_ext, file_mime, file_size, file_sha256, ? FROM supplier_invoices WHERE id = ?',
+    [into.id, actor, fresh.id]);
+  try {
+    fs.renameSync(filePath(fresh), extraPath(into.id, { id: ins.insertId, file_ext: fresh.file_ext }));
+  } catch (e) {
+    await query('DELETE FROM supplier_invoice_files WHERE id = ?', [ins.insertId]).catch(() => {});
+    console.error(`[supplier-invoice] could not attach file of ${fresh.id} to ${into.id}: ${e.message}`);
+    return fresh; // left as its own row; the duplicate warning still shows
+  }
+  if (into.status === 'draft') {
+    const fill = ['supplier_tax_id', 'invoice_date', 'amount', 'vat', 'category', 'paid_method', 'paid_on'].filter((k) => into[k] == null && fresh[k] != null);
+    if (fill.length) await query(`UPDATE supplier_invoices SET ${fill.map((k) => `${k} = ?`).join(', ')}, updated_at = UTC_TIMESTAMP(), updated_by = ? WHERE id = ?`, [...fill.map((k) => fresh[k]), actor, into.id]);
+  }
+  await query("DELETE FROM supplier_invoices WHERE id = ? AND status = 'draft'", [fresh.id]);
+  return { ...(await getInvoice(into.id)), merged: true, merged_file: fresh.file_name };
+}
+export async function readAndMerge(id, actor = null) {
+  return mergeIfSame(await readInvoice(id, actor), actor);
 }
 
 // ── edit / approve / delete ───────────────────────────────────────────────────

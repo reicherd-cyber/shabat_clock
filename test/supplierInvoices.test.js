@@ -122,3 +122,47 @@ test('emailAnswer: says what was stored, what was not, and where to approve', ()
   assert.match(t, /https:\/\/x\/admin\/supplier-invoices$/);
   assert.match(emailAnswer([], 'u'), /לא מצאתי במייל קובץ/);
 });
+
+// ── the same invoice twice ──
+const { supplierKey, sameInvoice, looksDuplicate, duplicateMap } = await import('../src/services/supplierInvoices.js');
+
+test('supplierKey: by ח.פ. when there is one, else by name — case, spacing and punctuation aside', () => {
+  assert.equal(supplierKey({ supplier_tax_id: '52-003193-1', supplier_name: 'בזק' }), 't:520031931');
+  assert.equal(supplierKey({ supplier_name: 'Anthropic, PBC' }), supplierKey({ supplier_name: ' anthropic  PBC ' }));
+  assert.notEqual(supplierKey({ supplier_name: 'Anthropic' }), supplierKey({ supplier_name: 'Anthropic PBC' }));
+  assert.equal(supplierKey({}), null);
+});
+
+test('sameInvoice: same supplier + same number, amounts not contradicting → one invoice (its receipt joins it)', () => {
+  const inv = { supplier_name: 'Anthropic, PBC', invoice_number: 'HMVTNTJJ-0006', amount: '289.00' };
+  assert.equal(sameInvoice(inv, { supplier_name: 'Anthropic, PBC', invoice_number: 'hmvtntjj-0006 ', amount: 289 }), true);
+  assert.equal(sameInvoice(inv, { ...inv, amount: null }), true); // the second file had no readable amount
+  assert.equal(sameInvoice(inv, { ...inv, amount: 300 }), false); // a different amount is not the same document
+  assert.equal(sameInvoice(inv, { ...inv, supplier_name: 'OpenAI' }), false);
+  assert.equal(sameInvoice(inv, { ...inv, invoice_number: 'HMVTNTJJ-0007' }), false);
+  assert.equal(sameInvoice({ ...inv, invoice_number: null }, { ...inv, invoice_number: null }), false); // no number → never merged
+});
+
+test('looksDuplicate / duplicateMap: what is worth a warning but not a merge', () => {
+  const a = { id: 1, supplier_name: 'בזק', invoice_number: '991', amount: 118, invoice_date: '2026-12-01' };
+  const b = { id: 2, supplier_name: 'בזק', invoice_number: '991', amount: 236, invoice_date: '2026-12-01' }; // same number, other amount
+  const c = { id: 3, supplier_name: 'מכולת', invoice_number: null, amount: 50, invoice_date: '2026-12-02' };
+  const d = { id: 4, supplier_name: 'מכולת', invoice_number: null, amount: 50, invoice_date: '2026-12-02' }; // no number: same amount and day
+  const e = { id: 5, supplier_name: 'מכולת', invoice_number: null, amount: 50, invoice_date: '2026-12-03' }; // another day
+  const f = { id: 6, supplier_name: 'בזק', invoice_number: '992', amount: 118, invoice_date: '2026-12-01' }; // next month's bill
+  assert.equal(looksDuplicate(a, b), true);
+  assert.equal(looksDuplicate(c, d), true);
+  assert.equal(looksDuplicate(c, e), false);
+  assert.equal(looksDuplicate(a, f), false);
+  assert.equal(looksDuplicate(a, c), false);
+  const m = duplicateMap([a, b, c, d, e, f]);
+  assert.deepEqual([m.get(1), m.get(2), m.get(3), m.get(4), m.get(5), m.get(6)], [[2], [1], [4], [3], undefined, undefined]);
+});
+
+test('emailAnswer: an invoice and its receipt in one mail are reported as one invoice with two files', () => {
+  const inv = { id: 7, supplier_name: 'Anthropic, PBC', invoice_number: 'HMVTNTJJ-0006', amount: '289.00', file_name: 'Invoice.pdf', ai_note: null };
+  const t = emailAnswer([{ ok: true, name: 'Invoice.pdf', invoice: inv }, { ok: true, name: 'Receipt.pdf', invoice: { ...inv, merged: true } }], 'u');
+  assert.match(t, /^החשבונית נשמרה וממתינה לאישור:/);
+  assert.equal(t.split('\n').filter((l) => l.startsWith('•')).length, 1);
+  assert.match(t, /2 קבצים של אותה חשבונית/);
+});
