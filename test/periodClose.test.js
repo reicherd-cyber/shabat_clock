@@ -53,13 +53,16 @@ test('previousMonth: across the year boundary', () => {
 });
 
 test('cancelBlocker: only an invoice Sumit issued, once, on a server that uses Sumit', () => {
-  const p = { doc_number: 12475, doc_provider: 'sumit', doc_ext_id: 99, credit_state: null };
-  assert.equal(cancelBlocker(p, 'sumit'), null);
-  assert.equal(cancelBlocker({ ...p, credit_state: 'issuing' }, 'sumit'), null); // a stuck cancel is checked and completed
-  assert.match(cancelBlocker({ ...p, credit_state: 'done' }, 'sumit'), /כבר בוטלה/);
-  assert.match(cancelBlocker({ ...p, doc_number: null }, 'sumit'), /אין חשבונית/);
-  assert.match(cancelBlocker({ ...p, doc_provider: 'cardcom' }, 'sumit'), /רק לחשבונית שהופקה בסאמיט/);
-  assert.match(cancelBlocker({ ...p, doc_ext_id: null }, 'sumit'), /רק לחשבונית שהופקה בסאמיט/);
-  assert.match(cancelBlocker(p, 'cardcom'), /אינו מפיק מסמכים בסאמיט/);
-  assert.match(cancelBlocker(null, 'sumit'), /לא נמצא/);
+  const p = { doc_number: 12475, doc_provider: 'sumit', doc_ext_id: 99, credit_state: null, doc_mode: 'live' };
+  assert.equal(cancelBlocker(p, 'sumit', 'live'), null);
+  assert.equal(cancelBlocker({ ...p, doc_mode: null }, 'sumit', 'live'), null); // issued before the column existed: a real document
+  assert.match(cancelBlocker(p, 'sumit', 'test'), /בעסק אחר בסאמיט/); // a production document seen on the dev server
+  assert.match(cancelBlocker({ ...p, doc_mode: 'test' }, 'sumit', 'live'), /בעסק אחר בסאמיט/);
+  assert.equal(cancelBlocker({ ...p, credit_state: 'issuing' }, 'sumit', 'live'), null); // a stuck cancel is checked and completed
+  assert.match(cancelBlocker({ ...p, credit_state: 'done' }, 'sumit', 'live'), /כבר בוטלה/);
+  assert.match(cancelBlocker({ ...p, doc_number: null }, 'sumit', 'live'), /אין חשבונית/);
+  assert.match(cancelBlocker({ ...p, doc_provider: 'cardcom' }, 'sumit', 'live'), /רק לחשבונית שהופקה בסאמיט/);
+  assert.match(cancelBlocker({ ...p, doc_ext_id: null }, 'sumit', 'live'), /רק לחשבונית שהופקה בסאמיט/);
+  assert.match(cancelBlocker(p, 'cardcom', 'live'), /אינו מפיק מסמכים בסאמיט/);
+  assert.match(cancelBlocker(null, 'sumit', 'live'), /לא נמצא/);
 });

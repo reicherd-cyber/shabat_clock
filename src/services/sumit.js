@@ -385,21 +385,24 @@ export async function sumitExpense(args, { recover = false } = {}) {
 // caller claims the payment first, and a credit that may already exist is looked up
 // by that description (types 5-7, today) before anything is sent again.
 export const SUMIT_CREDIT_TYPES = [5, 6, 7];
-export async function sumitFindCredit(ref, mode = sumitMode()) {
+// `since` = the day the cancel was first attempted: a credit issued then must still be
+// found when the retry comes on a later day.
+export async function sumitFindCredit(ref, mode = sumitMode(), since = null) {
   if (!ref) return null;
   const day = today();
-  const data = await sumit('/accounting/documents/list/', { DocumentTypes: SUMIT_CREDIT_TYPES, DateFrom: day, DateTo: day, IncludeDrafts: false, Paging: { StartIndex: 0, PageSize: 1000 } });
+  const from = /^\d{4}-\d{2}-\d{2}$/.test(String(since || '')) && since < day ? since : day;
+  const data = await sumit('/accounting/documents/list/', { DocumentTypes: SUMIT_CREDIT_TYPES, DateFrom: from, DateTo: day, IncludeDrafts: false, Paging: { StartIndex: 0, PageSize: 1000 } });
   const hit = (data.Documents || []).filter((d) => d && !d.IsDraft && d.DocumentNumber && String(d.Description || '').trim() === String(ref).trim()).pop();
   return hit ? { doc_number: Number(hit.DocumentNumber), doc_url: hit.DocumentDownloadURL || null, ext_id: Number(hit.DocumentID) || null, mode } : null;
 }
 // `ref` = the description the original document was issued with (our reference).
-export async function sumitCancel({ extId, ref = null, recover = false, reason = null }) {
+export async function sumitCancel({ extId, ref = null, recover = false, reason = null, since = null }) {
   const id = Number(extId);
   if (!id) throw notSent('לחשבונית הזאת אין מזהה בסאמיט — מבטלים אותה בסאמיט עצמה');
   const mode = await sumitGuard();
   if (ref && recover) {
     let had;
-    try { had = await sumitFindCredit(ref, mode); } catch (e) { throw new Error(`Sumit: could not check for an existing credit document (${e.message})`); }
+    try { had = await sumitFindCredit(ref, mode, since); } catch (e) { throw new Error(`Sumit: could not check for an existing credit document (${e.message})`); }
     if (had) return { ...had, recovered: true };
   }
   let data;
@@ -408,7 +411,7 @@ export async function sumitCancel({ extId, ref = null, recover = false, reason =
     data = await sumit('/accounting/documents/cancel/', { DocumentID: id, Description: String(reason || '').trim().slice(0, 100) || 'ביטול חשבונית' });
   } catch (e) {
     if (e instanceof ApiError || !ref) throw e;
-    const had = await sumitFindCredit(ref, mode).catch(() => null);
+    const had = await sumitFindCredit(ref, mode, since).catch(() => null);
     if (had) return { ...had, recovered: true };
     throw e;
   }

@@ -57,6 +57,7 @@ test('sendBlocker: an expense goes to Sumit only approved, paid, and on a server
   assert.equal(sendBlocker({ ...r, sumit_status: 'failed' }, on), null); // a refused one may be sent again
   assert.equal(sendBlocker({ ...r, sumit_status: 'issuing' }, on), null); // a stuck one is checked and completed
   assert.match(sendBlocker({ ...r, paid_method: null }, on), /שולמה/);
+  assert.match(sendBlocker({ ...r, deleted_at: '2026-12-15' }, on), /נמחקה/); // a deleted invoice is never sent
   assert.match(sendBlocker({ ...r, status: 'draft' }, on), /מאשרים/);
   assert.match(sendBlocker({ ...r, sumit_status: 'sent' }, on), /כבר נשלחה/);
   assert.match(sendBlocker(r, { on: false, configured: false }), /בזימנא בלבד/);

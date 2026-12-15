@@ -24,7 +24,7 @@ import { createOrder, addPayment, leadForUser, staleItemsAfterEdit } from '../..
 import { buildCatalog, priceOrder } from '../../services/catalog.js';
 import { createQuote, listQuotes, quoteWithLead, approveQuote, cleanValidUntil, quoteLock } from '../../services/quotes.js';
 import { cardPayStatus, ensurePayToken, proformaCurrent, orderWithLead } from '../../services/cardcom.js';
-import { createManualDocument, createProformaDocument, docsStatus, docMethods, docsProviderName, invoiceOrderLock, docColumns, DOC_SET_SQL, cancelPaymentInvoice } from '../../services/invoicing.js';
+import { createManualDocument, createProformaDocument, docsStatus, docMethods, docsProviderName, invoiceOrderLock, docColumns, DOC_SET_SQL, cancelPaymentInvoice, releasable } from '../../services/invoicing.js';
 import { contactCard } from '../../services/contactCard.js';
 import { ensureContact } from '../../services/contacts.js';
 import { bridgeCall, callMode } from '../../services/outboundCall.js';
@@ -2284,7 +2284,7 @@ adminRouter.post('/crm/payments/:id/invoice', requireWrite, async (req, res, nex
     try {
       doc = await createManualDocument({ orderId: p.order_id, amount: Number(p.amount), method: p.method, paidOn: p.paid_on, reference: req.body?.reference, paymentId: id, recover: stuck });
     } catch (e) {
-      if (e instanceof ApiError) { claimed = true; throw e; } // refused: nothing issued → release
+      if (e instanceof ApiError) { claimed = releasable(e, stuck); throw e; } // refused: nothing issued → release (a stuck row only when Sumit itself refused)
       console.error(`[cardcom] invoice outcome unknown for payment ${id}: ${e.message}`);
       throw new ApiError(502, 'CARDCOM_UNKNOWN', `${docsProviderName()} לא ענתה ולא ידוע אם החשבונית הופקה. בדקו ב${docsProviderName()} לפני הפקה חוזרת.`);
     }

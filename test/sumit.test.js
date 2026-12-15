@@ -154,8 +154,9 @@ test('docRef: one readable reference per payment, naming its order', () => {
 });
 
 test('docColumns: the issuing system is written with the document; an old-style result is a Cardcom one', () => {
-  assert.deepEqual(docColumns({ doc_type: 'TaxInvoiceAndReceipt', doc_number: 12475, doc_url: 'u', provider: 'sumit', ext_id: 55 }), ['TaxInvoiceAndReceipt', 12475, 'u', 'sumit', 55]);
-  assert.deepEqual(docColumns({ doc_type: 'TaxInvoiceAndReceipt', doc_number: 9, doc_url: null }), ['TaxInvoiceAndReceipt', 9, null, 'cardcom', null]);
+  assert.deepEqual(docColumns({ doc_type: 'TaxInvoiceAndReceipt', doc_number: 12475, doc_url: 'u', provider: 'sumit', ext_id: 55 }), ['TaxInvoiceAndReceipt', 12475, 'u', 'sumit', 55, null]);
+  assert.deepEqual(docColumns({ doc_type: 'TaxInvoiceAndReceipt', doc_number: 9, doc_url: null }), ['TaxInvoiceAndReceipt', 9, null, 'cardcom', null, null]);
+  assert.equal(docColumns({ doc_type: 'x', doc_number: 1, doc_url: null, provider: 'sumit', ext_id: 2, mode: 'test' })[5], 'test');
 });
 
 test('a card payment gets a real invoice only for a real charge; a real charge on a test Sumit raises an alert', () => {
@@ -189,7 +190,7 @@ test('docParty: on a test server a real customer address is dropped unless it is
 test('sweepPick: payments given up on and test charges on the real Sumit do not hide the ones behind them', () => {
   const rows = [{ id: 1, mode: 'live' }, { id: 2, mode: 'test' }, { id: 3, mode: 'live' }, { id: 4, mode: 'live' }];
   assert.deepEqual(sweepPick(rows, 'live', (id) => id === 1).map((r) => r.id), [3, 4]);
-  assert.deepEqual(sweepPick(rows, 'test', () => false).map((r) => r.id), [1, 2, 3, 4]); // a real charge on a test Sumit stays in: it must keep raising its alert
+  assert.deepEqual(sweepPick(rows, 'test', () => false).map((r) => r.id), [2]); // a real charge on a test Sumit is not retried by the sweep (it raised its alert when recorded)
 });
 
 test('sumit(): only a business error is a refusal; a technical error means the outcome is unknown', async () => {
@@ -222,4 +223,16 @@ test('a crash while building the request is "nothing was sent", never "may exist
     await assert.rejects(sumitInvoiceReceipt({ order: null, lead: LEAD, amount: 10, method: 'cash' }), (e) => e.code === 'VALIDATION');
     assert.equal(called, false);
   } finally { globalThis.fetch = realFetch; }
+});
+
+test('releasable: a claim is released only when nothing can exist at the provider', async () => {
+  const { releasable } = await import('../src/services/invoicing.js');
+  const { ApiError } = await import('../src/config/errors.js');
+  const notSent = new ApiError(400, 'VALIDATION', 'could not reach Sumit');
+  const refused = Object.assign(new ApiError(400, 'VALIDATION', 'refused'), { sumitRefused: true });
+  assert.equal(releasable(notSent, false), true); // a first attempt that never left
+  assert.equal(releasable(refused, false), true);
+  assert.equal(releasable(notSent, true), false); // a stuck row: the earlier attempt may have issued it
+  assert.equal(releasable(refused, true), true); // …unless Sumit itself refused, after the lookup found nothing
+  assert.equal(releasable(new Error('timeout'), false), false); // no answer is never a release
 });

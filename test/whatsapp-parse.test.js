@@ -215,6 +215,7 @@ test('a supplier invoice on WhatsApp is stored only in admin mode, and a documen
   const src = readFileSync(new URL('../src/whatsapp/bot.js', import.meta.url), 'utf8');
   assert.match(src, /const asInvoice = admin \? invoiceMedia\(msg\) : null;/);
   assert.match(src, /if \(session\.state !== 'ADMIN'\) \{/);
+  assert.match(src, /const id = approve\.id;\n  if \(!id\) return false;/); // a bare "אשר" never approves an invoice
   assert.match(src, /!msg\.media\.image && !msg\.media\.document && sttEnabled\(\)/);
 });
 

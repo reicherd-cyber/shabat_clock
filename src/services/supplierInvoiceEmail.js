@@ -10,7 +10,7 @@
 // be checked and approved by a person before it counts for anything.
 import { query } from '../db/pool.js';
 import { ApiError } from '../config/errors.js';
-import { uploadInvoice, sniffFile } from './supplierInvoices.js';
+import { uploadInvoice, readInvoice, sniffFile } from './supplierInvoices.js';
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const MAX_FILES = 10;
@@ -74,11 +74,23 @@ export async function receiveInvoiceEmail(raw) {
   const results = [];
   for (const f of invoiceAttachments(parsed)) {
     try {
-      results.push({ ok: true, name: f.name, invoice: await uploadInvoice({ bytes: f.bytes, name: f.name, actor: `admin:${admin.id}` }) });
+      // Stored now, read afterwards (readStored): reading takes up to a minute per file,
+      // and the Worker that handed the message over must be answered long before that.
+      results.push({ ok: true, name: f.name, invoice: await uploadInvoice({ bytes: f.bytes, name: f.name, actor: `admin:${admin.id}`, read: false }) });
     } catch (e) {
       if (!(e instanceof ApiError)) console.error(`[supplier-invoice] email attachment ${f.name} not stored: ${e.message}`);
       results.push({ ok: false, name: f.name, error: e instanceof ApiError ? e.message : 'שגיאה בשמירה' });
     }
   }
   return { sender, adminId: admin.id, subject: String(parsed.subject || '').slice(0, 120), stored: results.filter((r) => r.ok).length, results };
+}
+
+// After the Worker was answered: read every stored draft (never throws), so the answer
+// mailed to the sender can say what each one is.
+export async function readStored(out) {
+  for (const r of out.results) {
+    if (!r.ok) continue;
+    try { r.invoice = await readInvoice(r.invoice.id, `admin:${out.adminId}`); } catch (e) { console.error(`[supplier-invoice] reading emailed draft ${r.invoice.id}: ${e.message}`); }
+  }
+  return out;
 }

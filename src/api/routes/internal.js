@@ -16,7 +16,7 @@ import { env } from '../../config/env.js';
 import { errors } from '../../config/errors.js';
 import { receivePublishedRecording } from '../../services/ivrAudio.js';
 import { logAction } from '../../services/audit.js';
-import { receiveInvoiceEmail, emailAnswer } from '../../services/supplierInvoiceEmail.js';
+import { receiveInvoiceEmail, readStored, emailAnswer } from '../../services/supplierInvoiceEmail.js';
 import { sendEmail } from '../../services/email.js';
 
 export const internalRouter = Router();
@@ -66,8 +66,9 @@ internalRouter.post('/inbound/supplier-email', raw({ type: () => true, limit: '2
     if (!Buffer.isBuffer(req.body) || !req.body.length) throw errors.validation('empty message');
     const out = await receiveInvoiceEmail(req.body);
     await logAction({ type: 'admin', id: out.adminId }, 'supplier_invoice.email', 'supplier_invoice', null, { after: { from: out.sender, subject: out.subject, stored: out.stored, files: out.results.length } });
-    // The answer to the sender — not awaited: the Worker only needs to know it arrived.
-    sendEmail({ to: out.sender, subject: `חשבוניות ספקים: ${out.stored ? `נשמרו ${out.stored}` : 'לא נשמר דבר'}`, text: emailAnswer(out.results, `${env.publicUrl}/admin/supplier-invoices`), kind: 'חשבוניות ספקים', adminId: out.adminId })
+    // Reading the drafts and answering the sender happen after the Worker got its answer:
+    // it only needs to know the message arrived (and would reject it on a slow reply).
+    readStored(out).then(() => sendEmail({ to: out.sender, subject: `חשבוניות ספקים: ${out.stored ? `נשמרו ${out.stored}` : 'לא נשמר דבר'}`, text: emailAnswer(out.results, `${env.publicUrl}/admin/supplier-invoices`), kind: 'חשבוניות ספקים', adminId: out.adminId }))
       .catch((e) => console.error('[supplier-invoice] answer email:', e.message));
     res.json({ stored: out.stored, files: out.results.length });
   } catch (e) { next(e); }

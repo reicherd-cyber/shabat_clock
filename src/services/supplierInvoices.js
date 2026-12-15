@@ -14,7 +14,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import Anthropic from '@anthropic-ai/sdk';
-import { query } from '../db/pool.js';
+import { query, withNamedLock } from '../db/pool.js';
 import { env } from '../config/env.js';
 import { errors, ApiError } from '../config/errors.js';
 import { invoiceProvider } from './invoiceProvider.js';
@@ -218,7 +218,7 @@ export async function readInvoice(id, actor = null) {
 }
 
 // ── upload ────────────────────────────────────────────────────────────────────
-export async function uploadInvoice({ bytes, name, actor = null }) {
+export async function uploadInvoice({ bytes, name, actor = null, read = true }) {
   if (!Buffer.isBuffer(bytes) || !bytes.length) throw errors.validation('הקובץ לא התקבל — נסו להעלות שוב');
   if (bytes.length > MAX_BYTES) throw errors.validation('הקובץ גדול מדי (עד 10MB)');
   const kind = sniffFile(bytes);
@@ -237,7 +237,7 @@ export async function uploadInvoice({ bytes, name, actor = null }) {
     await query('DELETE FROM supplier_invoices WHERE id = ?', [id]).catch(() => {});
     throw new Error(`could not store supplier invoice file: ${e.message}`);
   }
-  return readInvoice(id, actor);
+  return read ? readInvoice(id, actor) : getInvoice(id);
 }
 
 // ── edit / approve / delete ───────────────────────────────────────────────────
@@ -258,6 +258,11 @@ export async function updateInvoice(id, body, actor = null) {
   }
   const keys = Object.keys(f);
   if (!keys.length) return r;
+  // An approved invoice stays approvable: the ledger entry and Sumit both need these.
+  if (r.status === 'approved') {
+    const miss = missingForApproval({ ...r, ...f });
+    if (miss.length) throw errors.validation(`בחשבונית מאושרת אי אפשר להשאיר ריק: ${miss.join(', ')}`);
+  }
   await query(`UPDATE supplier_invoices SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = UTC_TIMESTAMP(), updated_by = ? WHERE id = ?`, [...keys.map((k) => f[k]), actor, r.id]);
   const now = await getInvoice(r.id);
   if (now.status === 'approved') await syncFinanceEntry(now);
@@ -306,6 +311,7 @@ export async function approveInvoice(id, body, actor = null) {
 
 // Pure: may this row be sent to Sumit now, and if not, why.
 export function sendBlocker(r, { on, configured }) {
+  if (r.deleted_at) return 'החשבונית נמחקה — שחזרו אותה כדי לשלוח';
   if (!on) return 'השרת הזה אינו מפיק מסמכים בסאמיט — ההוצאה נשמרה בזימנא בלבד';
   if (!configured) return 'פרטי החיבור לסאמיט חסרים בשרת';
   if (r.status !== 'approved') return 'קודם מאשרים את החשבונית';
@@ -314,7 +320,14 @@ export function sendBlocker(r, { on, configured }) {
   return null;
 }
 
+// One send at a time per invoice (the page, WhatsApp and a second admin can all ask at
+// once): without it two retries of a stuck row both find nothing in Sumit and both send.
 export async function sendToSumit(id, actor = null) {
+  const l = await withNamedLock(`supplier_invoice_${Number(id)}`, 0, () => sendToSumitLocked(id, actor));
+  if (!l.locked) return { sumit: 'skipped', message: 'שליחה אחרת של החשבונית הזאת כבר מתבצעת — נסו שוב בעוד רגע' };
+  return l.value;
+}
+async function sendToSumitLocked(id, actor = null) {
   const r = await getInvoice(id);
   const why = sendBlocker(r, { on: invoiceProvider() === 'sumit', configured: sumitConfigured() });
   if (why) return { sumit: r.sumit_status === 'sent' ? 'sent' : 'skipped', message: why };
@@ -332,7 +345,7 @@ export async function sendToSumit(id, actor = null) {
       ref: `חשבונית ספק ${r.id} בזימנא`, file: { bytes: readInvoiceFile(r), name: r.file_name },
     }, { recover: stuck });
   } catch (e) {
-    if (e instanceof ApiError) {
+    if (e instanceof ApiError && (!stuck || e.sumitRefused === true)) {
       await query("UPDATE supplier_invoices SET sumit_status = 'failed', sumit_error = ?, sumit_at = UTC_TIMESTAMP() WHERE id = ? AND sumit_status = 'issuing'", [String(e.message).slice(0, 255), r.id]);
       return { sumit: 'failed', message: e.message };
     }

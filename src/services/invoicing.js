@@ -45,8 +45,16 @@ export const docMethods = () => (invoiceProvider() === 'sumit' ? SUMIT_DOC_METHO
 export const docsProviderName = () => PROVIDER_HE[invoiceProvider()];
 
 // What is written on a payment row once its document exists.
-export const docColumns = (doc) => [doc.doc_type, doc.doc_number, doc.doc_url, doc.provider || 'cardcom', doc.ext_id || null];
-export const DOC_SET_SQL = 'doc_type = ?, doc_number = ?, doc_url = ?, doc_provider = ?, doc_ext_id = ?';
+export const docColumns = (doc) => [doc.doc_type, doc.doc_number, doc.doc_url, doc.provider || 'cardcom', doc.ext_id || null, doc.mode === 'live' || doc.mode === 'test' ? doc.mode : null];
+export const DOC_SET_SQL = 'doc_type = ?, doc_number = ?, doc_url = ?, doc_provider = ?, doc_ext_id = ?, doc_mode = ?';
+
+// After a failed attempt, may the claim on the row be released (so a later attempt
+// starts from nothing)? Only when nothing can exist at the provider: the attempt was
+// refused / never sent AND the row was not already "may exist" from an earlier one.
+// A stuck row is released only when Sumit ITSELF refused — that answer comes after
+// the lookup by reference found nothing; a failure before that lookup (Sumit
+// unreachable, a restart, missing credentials) says nothing about the earlier attempt.
+export const releasable = (e, stuck) => e instanceof ApiError && (!stuck || e.sumitRefused === true);
 
 // OUR reference of a payment's invoice: the description line printed on the document
 // ("הזמנה 12477 · תשלום 58"), by which it is found again in Sumit. Pure. Payment ids
@@ -168,7 +176,7 @@ export async function issueCardDocument(paymentId, { recover = false } = {}) {
     } catch (e) {
       // Refused / never sent → nothing exists: release the claim so it can be issued. No
       // answer → it may exist: keep the claim ("חשבונית לא הושלמה" on the order card).
-      if (e instanceof ApiError) await query("UPDATE crm_payments SET doc_type = NULL WHERE id = ? AND doc_type = 'issuing'", [id]).catch(() => {});
+      if (releasable(e, stuck)) await query("UPDATE crm_payments SET doc_type = NULL WHERE id = ? AND doc_type = 'issuing'", [id]).catch(() => {});
       throw e;
     }
     await query(`UPDATE crm_payments SET ${DOC_SET_SQL} WHERE id = ?`, [...docColumns(doc), id]);
@@ -210,7 +218,9 @@ export async function issueCardDocumentSoon(paymentId, { orderId = null, amount 
 
 // Pure: of the candidate rows, the ones a sweep should really try.
 export function sweepPick(rows, sumitModeNow, isGivenUp = gaveUp) {
-  return (rows || []).filter((r) => !isGivenUp(r.id) && cardInvoiceAction(r.mode, sumitModeNow) !== 'skip');
+  // 'alert' rows (a real charge on a test Sumit) raised their alert when the payment was
+  // recorded; trying them again every run would only keep the rows behind them waiting.
+  return (rows || []).filter((r) => !isGivenUp(r.id) && cardInvoiceAction(r.mode, sumitModeNow) === 'issue');
 }
 
 // Card payments of the last two days that still have no invoice — the background
@@ -243,12 +253,15 @@ export async function sweepCardInvoices({ everyMs = 10 * 60_000, now = Date.now(
 
 // ── cancelling an invoice (חשבונית זיכוי) ───────────────────────────────────────
 // Pure: may this payment's invoice be cancelled from here, and if not, why.
-export function cancelBlocker(p, provider) {
+export function cancelBlocker(p, provider, modeNow = sumitMode()) {
   if (!p) return 'התשלום לא נמצא';
   if (p.credit_state === 'done') return 'החשבונית הזאת כבר בוטלה';
   if (!p.doc_number) return 'לתשלום הזה אין חשבונית';
   if (p.doc_provider !== 'sumit' || !p.doc_ext_id) return 'ביטול מכאן אפשרי רק לחשבונית שהופקה בסאמיט — את החשבונית הזאת מבטלים במערכת שהפיקה אותה';
   if (provider !== 'sumit') return 'השרת הזה אינו מפיק מסמכים בסאמיט';
+  // A document of the other Sumit business (the dev database is a copy of production's):
+  // its id means nothing — or something else — in this server's business.
+  if ((p.doc_mode || 'live') !== modeNow) return 'החשבונית הזאת הופקה בעסק אחר בסאמיט (אמיתי / בדיקות) — אי אפשר לבטל אותה מהשרת הזה';
   return null;
 }
 
@@ -262,20 +275,21 @@ export async function cancelPaymentInvoice(paymentId, { reason = null, actor = n
   const [own] = await query('SELECT order_id FROM crm_payments WHERE id = ?', [id]);
   if (!own) throw errors.notFound();
   const r = await withNamedLock(invoiceOrderLock(own.order_id), 0, async () => {
-    const [p] = await query('SELECT id, order_id, doc_number, doc_provider, doc_ext_id, credit_state, deleted_at FROM crm_payments WHERE id = ?', [id]);
+    const [p] = await query("SELECT id, order_id, doc_number, doc_provider, doc_ext_id, doc_mode, credit_state, deleted_at, DATE_FORMAT(DATE_SUB(credit_at, INTERVAL 1 DAY), '%Y-%m-%d') AS credit_since FROM crm_payments WHERE id = ?", [id]);
     const why = cancelBlocker(p, invoiceProvider());
     if (why) throw errors.validation(why);
     if (p.deleted_at && p.credit_state !== 'issuing') throw errors.validation('התשלום הזה נמחק');
     const stuck = p.credit_state === 'issuing';
     if (!stuck) {
-      const claim = await query("UPDATE crm_payments SET credit_state = 'issuing' WHERE id = ? AND credit_state IS NULL", [id]);
+      // credit_at = when the cancel was first attempted (a retry looks for the credit from that day on)
+      const claim = await query("UPDATE crm_payments SET credit_state = 'issuing', credit_at = UTC_TIMESTAMP() WHERE id = ? AND credit_state IS NULL", [id]);
       if (!claim.affectedRows) throw errors.validation('ביטול החשבונית כבר מתבצע');
     }
     let doc;
     try {
-      doc = await sumitCancel({ extId: p.doc_ext_id, ref: docRef(p.order_id, p.id), recover: stuck, reason });
+      doc = await sumitCancel({ extId: p.doc_ext_id, ref: docRef(p.order_id, p.id), recover: stuck, reason, since: stuck ? p.credit_since : null });
     } catch (e) {
-      if (e instanceof ApiError) { await query("UPDATE crm_payments SET credit_state = NULL WHERE id = ? AND credit_state = 'issuing'", [id]).catch(() => {}); throw e; }
+      if (e instanceof ApiError) { if (releasable(e, stuck)) await query("UPDATE crm_payments SET credit_state = NULL, credit_at = NULL WHERE id = ? AND credit_state = 'issuing'", [id]).catch(() => {}); throw e; }
       console.error(`[sumit] cancel of invoice ${p.doc_number} (payment ${id}) — outcome unknown: ${e.message}`);
       throw new ApiError(502, 'CARDCOM_UNKNOWN', 'סאמיט לא ענתה ולא ידוע אם חשבונית הזיכוי הופקה. לחצו שוב על ״בטל חשבונית״ — המערכת תבדוק בסאמיט לפני שתנסה שוב.');
     }

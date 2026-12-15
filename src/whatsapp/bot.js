@@ -716,19 +716,14 @@ async function supplierInvoiceFromWhatsapp({ phone, userId, admin, msg }) {
   }
 }
 
-// "אשר" / "אשר 12" / "אשר 12 העברה" inside admin mode → approve that supplier invoice
-// (without a number: the last one this admin handed in during the past hour). Returns
-// false when there is no such invoice, so the words go on to the secretary as usual.
+// "אשר 12" / "אשר 12 העברה" inside admin mode → approve that supplier invoice. Without
+// a number it returns false, and the words go on to the secretary as usual.
 async function approveSupplierInvoiceFromWhatsapp({ phone, userId, admin, approve }) {
   const say = (text) => sendText({ phone, userId, text, kind: 'secretary' });
-  let id = approve.id;
-  if (!id) {
-    const [last] = await query(
-      "SELECT id FROM supplier_invoices WHERE created_by = ? AND status = 'draft' AND deleted_at IS NULL AND created_at > UTC_TIMESTAMP() - INTERVAL 1 HOUR ORDER BY id DESC LIMIT 1",
-      [`admin:${admin.id}`]);
-    if (!last) return false;
-    id = last.id;
-  }
+  // The number is required: a bare "אשר" / "מאשר" is usually an answer to something the
+  // secretary asked, and must never approve an unchecked invoice on the side.
+  const id = approve.id;
+  if (!id) return false;
   let r;
   try { r = await getInvoice(id); } catch { if (approve.id) { await say(`לא מצאתי חשבונית ספק מספר ${id}.`); return true; } return false; }
   if (r.deleted_at) { await say(`חשבונית ${id} נמחקה.`); return true; }
