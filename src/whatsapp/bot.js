@@ -37,6 +37,7 @@ import { getSession, saveSession, resetSession } from './session.js';
 import { sendText, sendButtons, markRead, downloadMedia } from './client.js';
 import { transcribeVoice, sttEnabled } from './stt.js';
 import { readMacFromImage, IMAGE_MAX_BYTES } from './vision.js';
+import { uploadInvoice } from '../services/supplierInvoices.js';
 import { serialByKey } from './queue.js';
 import { adminByPhone, adminTrigger } from '../services/adminAssistant.js';
 import { secondFactorKind, issueAdminEmailCode, verifyAdminCode, makeAdminLink, adminLinkMatches } from '../services/adminSecondFactor.js';
@@ -46,7 +47,7 @@ import { recordFailure } from '../services/authFailures.js';
 import { secretaryTurn, executeProposals, isConfirmation, SECRETARY_HELP, logUsage as logSecretaryUsage } from '../services/secretary.js';
 import { userSecretaryTurn } from '../services/userSecretary.js';
 import { env } from '../config/env.js';
-import { confirmWord, isGreeting, isStatusRequest, looksLikeQuestion, isBareDigit, strayConfirmWord, splitLong } from './parse.js';
+import { confirmWord, isGreeting, isStatusRequest, looksLikeQuestion, isBareDigit, strayConfirmWord, splitLong, invoiceMedia, invoiceReply } from './parse.js';
 import { smallTalkAnswer } from '../services/supportRules.js';
 import { menuStart, step as menuStep, renderText, realIo } from '../services/serviceMenu.js';
 import { menuInput } from '../services/menuRouter.js';
@@ -503,7 +504,7 @@ async function handleInboundNow(msg) {
   markRead(msg.waId);
   let voiceFailed = false;
   let voiceTooLong = false;
-  if (msg.text == null && msg.media && !msg.media.image && sttEnabled() && (user || admin)) {
+  if (msg.text == null && msg.media && !msg.media.image && !msg.media.document && sttEnabled() && (user || admin)) {
     try {
       const media = await downloadMedia(msg.media.id, { maxBytes: env.stt.maxBytes });
       const transcript = await transcribeVoice({ buffer: media.buffer, mime: media.mime, language: user?.language || null });
@@ -515,6 +516,16 @@ async function handleInboundNow(msg) {
       console.error(`[whatsapp] voice note from ${phone} not transcribed:`, e.message);
       if (e.code === 'MEDIA_TOO_LARGE') voiceTooLong = true; else voiceFailed = true;
     }
+  }
+
+  // A supplier invoice from an ADMIN — a file, or a photo whose caption says so — goes
+  // to the supplier-invoices list as a draft (services/supplierInvoices.js), exactly
+  // as if it had been uploaded in the admin. Only inside admin mode (after the second
+  // factor): a company document is never stored on the strength of the phone number alone.
+  const asInvoice = admin ? invoiceMedia(msg) : null;
+  if (asInvoice) {
+    await supplierInvoiceFromWhatsapp({ phone, userId, admin, msg });
+    return;
   }
 
   // A photo from an ADMIN: the device label is read for its MAC (one paid call) and
@@ -529,7 +540,7 @@ async function handleInboundNow(msg) {
       logSecretaryUsage({ admin: { ...admin, phone }, source: 'whatsapp', text: '[תמונה — קריאת MAC]', model: read.model, usage: read.usage });
       note = read.macs.length === 1 ? `[צורפה תמונה. MAC שנקרא מהתמונה: ${read.macs[0].toUpperCase()}]`
         : read.macs.length > 1 ? `[צורפה תמונה. נקראו ממנה כמה כתובות MAC: ${read.macs.map((m) => m.toUpperCase()).join(', ')}]`
-          : '[צורפה תמונה, אבל לא נמצאה בה כתובת MAC קריאה]';
+          : '[צורפה תמונה, אבל לא נמצאה בה כתובת MAC קריאה. אם זו חשבונית ספק — צריך לשלוח אותה שוב עם המילה "חשבונית" בכיתוב]';
     } catch (e) {
       console.error(`[whatsapp] image from ${phone} not read:`, e.message);
       note = '[צורפה תמונה, אבל לא הצלחתי לקרוא אותה]';
@@ -675,4 +686,28 @@ async function handleInboundNow(msg) {
 export async function notifyWhatsappReply({ phone, userId, messageId, body }) {
   if (!phone) return;
   await sendText({ phone, userId, text: `תשובה מצוות התמיכה (פנייה #${messageId}):\n\n${body}`, kind: 'admin_reply' });
+}
+
+// A supplier invoice handed in by an admin (see handleInboundNow) → a draft in the
+// supplier-invoices list, exactly as if it had been uploaded in the admin.
+async function supplierInvoiceFromWhatsapp({ phone, userId, admin, msg }) {
+  const say = (text) => sendText({ phone, userId, text, kind: 'secretary' });
+  const session = await getSession(phone);
+  if (session.state !== 'ADMIN') {
+    await say('כדי לשמור חשבונית ספק צריך מצב מנהל. כתבו "מנהל", הזינו את הקוד, ואז שלחו את הקובץ שוב.');
+    return;
+  }
+  try {
+    const media = await downloadMedia(msg.media.id, { maxBytes: 10 * 1024 * 1024 });
+    const name = msg.media.filename || `whatsapp-${new Date().toISOString().slice(0, 10)}`;
+    const r = await uploadInvoice({ bytes: media.buffer, name, actor: `admin:${admin.id}` });
+    await query('UPDATE whatsapp_messages SET body = ? WHERE wa_message_id = ? AND direction = ?', [`📄 חשבונית ספק ${r.id}: ${r.file_name}`, msg.waId, 'in']).catch(() => {});
+    logAction({ type: 'admin', id: admin.id }, 'supplier_invoice.upload', 'supplier_invoice', r.id, { after: { file: r.file_name, via: 'whatsapp', read: r.ai_status } }).catch(() => {});
+    await say(invoiceReply(r, `${env.publicUrl}/admin/supplier-invoices`));
+  } catch (e) {
+    if (e?.code === 'MEDIA_TOO_LARGE') { await say('הקובץ גדול מדי (עד 10MB). נסו לשלוח קובץ קטן יותר, או להעלות אותו בדף חשבוניות ספקים.'); return; }
+    if (e?.status && e.status < 500) { await say(`החשבונית לא נשמרה: ${e.message}`); return; } // already uploaded, not a PDF / image …
+    console.error(`[whatsapp] supplier invoice from ${phone} not stored:`, e.message);
+    await say('לא הצלחתי לשמור את החשבונית. נסו שוב, או העלו אותה בדף חשבוניות ספקים.');
+  }
 }

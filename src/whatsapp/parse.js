@@ -54,6 +54,13 @@ export function extractInbound(payload) {
           const caption = String(m.image.caption ?? '').trim();
           if (caption) entry.text = caption;
         }
+        // A file (PDF …): its caption is the text. Only an admin's is ever read — as a
+        // supplier invoice (whatsapp/bot.js → services/supplierInvoices.js).
+        if (m.type === 'document' && m.document?.id) {
+          entry.media = { id: String(m.document.id), mime: m.document.mime_type || 'application/octet-stream', document: true, filename: m.document.filename ? String(m.document.filename).slice(0, 160) : null };
+          const caption = String(m.document.caption ?? '').trim();
+          if (caption) entry.text = caption;
+        }
         out.push(entry);
       }
     }
@@ -145,3 +152,27 @@ export function splitLong(text, max = 3500) {
   return parts;
 }
 export const strayConfirmWord = (text) => (text != null && !isBareDigit(text) ? confirmWord(text) : null);
+
+// Pure: is this message a supplier invoice being handed in? A file always is; a photo
+// only when its caption says so (a photo with no such caption is a device label, read
+// for its MAC). Returns 'document' | 'image' | null.
+const INVOICE_WORDS = /חשבונית|קבלה|הוצאה|invoice|receipt/i;
+export function invoiceMedia(msg) {
+  if (msg?.media?.document) return 'document';
+  if (msg?.media?.image && INVOICE_WORDS.test(String(msg.text || ''))) return 'image';
+  return null;
+}
+
+// Pure: the WhatsApp answer after an invoice was stored as a draft.
+export function invoiceReply(r, url) {
+  const nis = (n) => (n == null ? null : `₪${Number(n).toLocaleString('he-IL', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+  const lines = [
+    r.supplier_name && `ספק: ${r.supplier_name}`,
+    r.invoice_number && `מס׳ חשבונית: ${r.invoice_number}`,
+    r.invoice_date && `תאריך: ${r.invoice_date}`,
+    r.amount != null && `סכום: ${nis(r.amount)}${r.vat != null ? ` (מתוכו מע״מ ${nis(r.vat)})` : ''}`,
+    r.category && `קטגוריה: ${r.category}`,
+  ].filter(Boolean);
+  const head = r.ai_status === 'read' && lines.length ? `📄 החשבונית נשמרה וממתינה לאישור.\n${lines.join('\n')}` : '📄 החשבונית נשמרה, אבל לא הצלחתי לקרוא את הפרטים — צריך למלא אותם ידנית.';
+  return `${head}${r.ai_note ? `\n⚠️ ${r.ai_note}` : ''}\n\nלבדיקה ואישור: ${url}`;
+}

@@ -176,3 +176,44 @@ test('extractInbound: a photo carries its media id, and its caption as the text'
   assert.equal(bare.text, null);
   assert.equal(bare.media.image, true);
 });
+
+// ── supplier invoices handed in on WhatsApp ──
+const { invoiceMedia, invoiceReply } = await import('../src/whatsapp/parse.js');
+
+test('extractInbound: a document keeps its media id, type, file name and caption', () => {
+  const body = { object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'messages', value: { contacts: [], messages: [
+    { id: 'wamid.D1', from: '972500000000', type: 'document', timestamp: '1', document: { id: 'MEDIA9', mime_type: 'application/pdf', filename: 'bezeq-12.pdf', caption: ' דצמבר ' } },
+  ] } }] }] };
+  const [m] = extractInbound(body);
+  assert.deepEqual(m.media, { id: 'MEDIA9', mime: 'application/pdf', document: true, filename: 'bezeq-12.pdf' });
+  assert.equal(m.text, 'דצמבר');
+});
+
+test('invoiceMedia: a file always is an invoice; a photo only when its caption says so', () => {
+  assert.equal(invoiceMedia({ media: { id: '1', document: true } }), 'document');
+  assert.equal(invoiceMedia({ media: { id: '1', image: true }, text: 'חשבונית מבזק' }), 'image');
+  assert.equal(invoiceMedia({ media: { id: '1', image: true }, text: 'קבלה' }), 'image');
+  assert.equal(invoiceMedia({ media: { id: '1', image: true }, text: null }), null); // a device label → MAC reading
+  assert.equal(invoiceMedia({ media: { id: '1', image: true }, text: 'תרשום את המכשיר הזה' }), null);
+  assert.equal(invoiceMedia({ media: { id: '1', voice: true } }), null);
+  assert.equal(invoiceMedia({ text: 'חשבונית' }), null); // words alone are just a message
+});
+
+test('invoiceReply: what was read, any warning, and where to approve it', () => {
+  const t = invoiceReply({ ai_status: 'read', supplier_name: 'בזק', invoice_number: '991', invoice_date: '2026-12-01', amount: '118.00', vat: '18.00', category: 'תקשורת וטלפון', ai_note: null }, 'https://x/admin/supplier-invoices');
+  assert.match(t, /ממתינה לאישור/);
+  assert.match(t, /ספק: בזק/);
+  assert.match(t, /₪118\.00 \(מתוכו מע״מ ₪18\.00\)/);
+  assert.match(t, /https:\/\/x\/admin\/supplier-invoices$/);
+  const f = invoiceReply({ ai_status: 'failed', ai_note: 'הקריאה האוטומטית נכשלה' }, 'u');
+  assert.match(f, /לא הצלחתי לקרוא/);
+  assert.match(f, /⚠️ הקריאה האוטומטית נכשלה/);
+});
+
+test('a supplier invoice on WhatsApp is stored only in admin mode, and a document is never sent to speech-to-text', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../src/whatsapp/bot.js', import.meta.url), 'utf8');
+  assert.match(src, /const asInvoice = admin \? invoiceMedia\(msg\) : null;/);
+  assert.match(src, /if \(session\.state !== 'ADMIN'\) \{/);
+  assert.match(src, /!msg\.media\.image && !msg\.media\.document && sttEnabled\(\)/);
+});
