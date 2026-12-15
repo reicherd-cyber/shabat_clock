@@ -48,6 +48,7 @@ const ENTITIES = {
   crm_payment: { label: 'תשלום', to: () => '/admin/crm' },
   crm_quote: { label: 'הצעת מחיר', to: () => '/admin/crm' },
   finance_entry: { label: 'רשומת כספים', to: () => '/admin/finance' },
+  supplier_invoice: { label: 'חשבונית ספק', to: () => '/admin/supplier-invoices' },
   installer_token: { label: 'קובץ התקנה', to: () => '/admin/devices/installers' },
   ivr_recording: { label: 'הקלטה', to: () => '/admin/recordings' },
   anthropic_balance: { label: 'יתרת Anthropic', to: () => '/admin/voice-costs' },
@@ -72,6 +73,7 @@ const ACTIONS = {
   crm_lead_create: 'יצירת {e}', crm_lead_update: 'עדכון {e}', crm_order_create: 'יצירת {e}', crm_order_update: 'עדכון {e}',
   crm_payment_create: 'רישום {e}', crm_payment_delete: 'מחיקת {e}',
   crm_quote_create: 'יצירת {e}', crm_quote_update: 'עדכון {e}', crm_quote_send: 'שליחת {e} ללקוח', crm_quote_approve: 'אישור {e} (נפתחה הזמנה)',
+  'supplier_invoice.upload': 'העלאת {e}', 'supplier_invoice.update': 'עדכון {e}', 'supplier_invoice.approve': 'אישור {e}', 'supplier_invoice.send': 'שליחת {e} לסאמיט', 'supplier_invoice.delete': 'מחיקת {e}', 'supplier_invoice.restore': 'שחזור {e}',
   'finance.create': 'יצירת {e}', 'finance.update': 'עדכון {e}', 'finance.delete': 'מחיקת {e}', 'finance.restore': 'שחזור {e}',
 };
 const actionLabel = (action, entity) => {
@@ -418,7 +420,7 @@ function Row({ r, open, onToggle, tick }) {
                 <>
                   {' '}
                   {ent?.to ? (
-                    (adminRole() === 'superadmin' || !/^\/admin\/(crm|finance|billing|voice-costs|admins|db)(\/|\?|$)/.test(ent.to(r)))
+                    (adminRole() === 'superadmin' || !/^\/admin\/(crm|finance|supplier-invoices|billing|voice-costs|admins|db)(\/|\?|$)/.test(ent.to(r)))
                       ? <Link to={ent.to(r)} className="font-semibold text-accent-dk hover:underline" onClick={(e) => e.stopPropagation()}>{name}</Link>
                       : <span className="font-semibold" title="עמוד למנהל־על בלבד">{name}</span>
                   ) : <b>{name}</b>}

@@ -42,6 +42,9 @@ import { getAdminHistory } from '../../services/history.js';
 import { getVoiceCosts, addRate, RATE_KINDS } from '../../services/voiceCosts.js';
 import { listHelpChats } from '../../services/helpChats.js';
 import { getFinance, createFinanceEntry, updateFinanceEntry, softDeleteFinanceEntry, restoreFinanceEntry } from '../../services/finance.js';
+import {
+  listInvoices, getInvoice, readInvoiceFile, uploadInvoice, readInvoice, updateInvoice, approveInvoice, sendToSumit, deleteInvoice, restoreInvoice,
+} from '../../services/supplierInvoices.js';
 import { recentFailureCount } from '../../services/authFailures.js';
 import { auditLog } from '../../services/audit.js';
 import { listPasskeys, registrationOptions, registerPasskey, deletePasskey, rpId as passkeyRpId } from '../../services/passkeys.js';
@@ -726,6 +729,73 @@ adminRouter.get('/commands', async (req, res, next) => {
 adminRouter.get('/history', async (req, res, next) => {
   try {
     res.json(await getAdminHistory(req.query));
+  } catch (e) { next(e); }
+});
+
+// ── supplier invoices (חשבוניות ספקים): the invoices the company receives ──
+// Under /finance, so superadmin-only like the ledger. Registered BEFORE the ledger's
+// own /finance/:id routes.
+adminRouter.get('/finance/invoices', async (req, res, next) => {
+  try {
+    const q = req.query;
+    res.json(await listInvoices({ from: q.from, to: q.to, status: q.status, sumit: q.sumit, paid: q.paid, category: q.category, q: q.q, deleted: q.deleted === '1' }));
+  } catch (e) { next(e); }
+});
+// The file itself: raw bytes in the body, the original name in ?name=.
+adminRouter.post('/finance/invoices/upload', requireWrite, raw({ type: () => true, limit: '11mb' }), async (req, res, next) => {
+  try {
+    if (!Buffer.isBuffer(req.body)) throw errors.validation('הקובץ לא התקבל — נסו להעלות שוב');
+    const r = await uploadInvoice({ bytes: req.body, name: req.query?.name, actor: adminActor(req) });
+    await audit(req, 'supplier_invoice.upload', 'supplier_invoice', r.id, { after: { file: r.file_name, size: r.file_size, read: r.ai_status } });
+    res.status(201).json(r);
+  } catch (e) { next(e); }
+});
+adminRouter.get('/finance/invoices/:id/file', async (req, res, next) => {
+  try {
+    const r = await getInvoice(req.params.id);
+    const buf = readInvoiceFile(r);
+    res.set('Content-Type', r.file_mime);
+    res.set('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(r.file_name)}`);
+    res.set('Cache-Control', 'private, no-store');
+    res.send(buf);
+  } catch (e) { next(e); }
+});
+adminRouter.post('/finance/invoices/:id/read', requireWrite, async (req, res, next) => {
+  try { res.json(await readInvoice(req.params.id, adminActor(req))); } catch (e) { next(e); }
+});
+adminRouter.patch('/finance/invoices/:id', requireWrite, async (req, res, next) => {
+  try {
+    const r = await updateInvoice(req.params.id, req.body || {}, adminActor(req));
+    await audit(req, 'supplier_invoice.update', 'supplier_invoice', r.id, { after: req.body });
+    res.json(r);
+  } catch (e) { next(e); }
+});
+adminRouter.post('/finance/invoices/:id/approve', requireWrite, async (req, res, next) => {
+  try {
+    const out = await approveInvoice(req.params.id, req.body || {}, adminActor(req));
+    await audit(req, 'supplier_invoice.approve', 'supplier_invoice', out.invoice.id, { after: { supplier: out.invoice.supplier_name, number: out.invoice.invoice_number, amount: out.invoice.amount, sumit: out.sumit } });
+    res.json(out);
+  } catch (e) { next(e); }
+});
+adminRouter.post('/finance/invoices/:id/send', requireWrite, async (req, res, next) => {
+  try {
+    const out = await sendToSumit(req.params.id, adminActor(req));
+    await audit(req, 'supplier_invoice.send', 'supplier_invoice', Number(req.params.id), { after: { sumit: out.sumit } });
+    res.json({ invoice: await getInvoice(req.params.id), ...out });
+  } catch (e) { next(e); }
+});
+adminRouter.delete('/finance/invoices/:id', requireWrite, async (req, res, next) => {
+  try {
+    const out = await deleteInvoice(req.params.id, adminActor(req));
+    await audit(req, 'supplier_invoice.delete', 'supplier_invoice', Number(req.params.id));
+    res.json({ ok: true, ...out });
+  } catch (e) { next(e); }
+});
+adminRouter.post('/finance/invoices/:id/restore', requireWrite, async (req, res, next) => {
+  try {
+    await restoreInvoice(req.params.id, adminActor(req));
+    await audit(req, 'supplier_invoice.restore', 'supplier_invoice', Number(req.params.id));
+    res.json({ ok: true });
   } catch (e) { next(e); }
 });
 

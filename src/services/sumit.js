@@ -293,3 +293,86 @@ export async function sumitProforma({ order, lead, due }) {
   const doc = await issue(SUMIT_DOC.proforma, built(() => proformaBody({ order, lead, due })));
   return { ...doc, amount: round2(due) };
 }
+
+// ── expenses (supplier invoices) ──────────────────────────────────────────────
+// POST /accounting/documents/addexpense/ — needs "ניהול הוצאות מלא" switched on in the
+// business's expenses settings. Checked on the test business (12.2026):
+//  - a FINAL expense is accepted only with a payment row (how it was paid); without
+//    one Sumit answers "יש להזין מוטב/מחויב" — so an unpaid invoice is not sent;
+//  - the supplier is matched by OUR key and created on first use;
+//  - Lines[].Amount includes VAT; the document's Description comes back in
+//    documents/list, so it carries our reference (as on income documents).
+export const SUMIT_EXPENSE_TYPES = [15, 16, 17]; // expense invoice-receipt / invoice / receipt
+const EXPENSE_PAY = { cash: 2, transfer: 3, check: 4, credit: 5, other: 8 };
+export const SUMIT_EXPENSE_METHODS = { cash: 'מזומן', transfer: 'העברה בנקאית', credit: 'כרטיס אשראי', check: "צ'ק", other: 'אחר' };
+
+// The supplier on an expense: by ח.פ. when there is one, else by name.
+export function sumitSupplier({ name, taxId }) {
+  const nm = String(name || '').trim().replace(/\s+/g, ' ').slice(0, 100);
+  const tid = String(taxId || '').replace(/\D/g, '').slice(0, 9);
+  const sup = { ExternalIdentifier: tid ? `ZS${tid}` : `ZS-${partyHash(nm, '')}`, SearchMode: 2, Name: nm || 'ספק' };
+  if (tid) sup.CompanyNumber = tid;
+  return sup;
+}
+
+// Pure: the whole add-expense request. `ref` = our reference (the Description line).
+export function expenseBody({ supplierName, supplierTaxId, invoiceNumber, invoiceDate, amount, category, paidMethod, paidOn, ref, file = null }) {
+  const type = EXPENSE_PAY[paidMethod];
+  if (!type) throw errors.validation('כדי לשלוח הוצאה לסאמיט צריך לציין איך היא שולמה');
+  const amt = round2(amount);
+  if (!(amt > 0)) throw errors.validation('סכום ההוצאה חייב להיות גדול מאפס');
+  const pay = { Amount: amt, Type: type };
+  const when = String(paidOn || invoiceDate || '').slice(0, 10);
+  if (paidMethod === 'transfer') pay.Details_BankTransfer = when ? { DueDate: when } : {};
+  if (paidMethod === 'check') pay.Details_Cheque = when ? { DueDate: when } : {};
+  if (paidMethod === 'credit') pay.Details_CreditCard = { Payments: 1 };
+  if (paidMethod === 'other') pay.Details_Other = { Type: 'אחר' };
+  const body = {
+    Supplier: sumitSupplier({ name: supplierName, taxId: supplierTaxId }),
+    Lines: [{ Item: { Name: String(category || 'הוצאות כלליות').slice(0, 100), SearchMode: 3 }, Amount: amt }],
+    Payments: [pay], Description: String(ref || '').slice(0, 100) || undefined,
+  };
+  const num = String(invoiceNumber || '').trim().slice(0, 40);
+  if (num) body.ExpenseNumber = num;
+  if (/^\d{4}-\d{2}-\d{2}/.test(String(invoiceDate || ''))) body.Date = String(invoiceDate).slice(0, 10);
+  if (file?.bytes?.length) { body.ExpenseFile = Buffer.from(file.bytes).toString('base64'); body.ExpenseFilename = String(file.name || 'invoice').slice(0, 120); }
+  return body;
+}
+
+// Is there already an expense document carrying our reference?
+export async function sumitFindExpense(ref, dates) {
+  const days = [...new Set((dates || []).filter(Boolean).map((d) => String(d).slice(0, 10)))].sort();
+  if (!ref || !days.length) return null;
+  const data = await sumit('/accounting/documents/list/', {
+    DocumentTypes: SUMIT_EXPENSE_TYPES, DateFrom: days[0], DateTo: days[days.length - 1], IncludeDrafts: false,
+    Paging: { StartIndex: 0, PageSize: 1000 },
+  });
+  const hit = (data.Documents || []).filter((d) => d && !d.IsDraft && String(d.Description || '').trim() === String(ref).trim()).pop();
+  return hit ? { ext_id: Number(hit.DocumentID) || null, doc_number: Number(hit.DocumentNumber) || null } : null;
+}
+
+// Record one supplier invoice as an expense in Sumit. Same contract as the income
+// documents: a refusal / nothing sent → ApiError; no clean answer → plain Error (it may
+// exist); `recover` asks Sumit for the document before sending again.
+export async function sumitExpense(args, { recover = false } = {}) {
+  const body = built(() => expenseBody(args));
+  const mode = await sumitGuard();
+  const dates = [body.Date, today()];
+  const ref = body.Description;
+  if (ref && recover) {
+    let had;
+    try { had = await sumitFindExpense(ref, dates); } catch (e) { throw new Error(`Sumit: could not check for an existing expense (${e.message})`); }
+    if (had) return { ...had, mode, recovered: true };
+  }
+  let data;
+  try {
+    data = await sumit('/accounting/documents/addexpense/', body, { timeoutMs: 40_000 });
+  } catch (e) {
+    if (e instanceof ApiError || !ref) throw e;
+    const had = await sumitFindExpense(ref, dates).catch(() => null);
+    if (had) return { ...had, mode, recovered: true };
+    throw e;
+  }
+  if (!data.DocumentID) throw new Error('Sumit addexpense: no document id in the answer');
+  return { ext_id: Number(data.DocumentID), doc_number: null, mode };
+}
