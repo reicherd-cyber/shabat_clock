@@ -6,3 +6,6 @@ src/web/dist/
 data/
 firmware/.pio/
 .claude/settings.local.json
+
+.invoices-email-secret.txt
+.cloudflare-token.txt
