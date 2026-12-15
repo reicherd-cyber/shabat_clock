@@ -28,6 +28,11 @@ async function fetchFile(id) {
   return URL.createObjectURL(await res.blob());
 }
 
+// A labelled field: the label stays visible after the field is filled.
+function F({ label, children }) {
+  return <label className="block flex-1 min-w-36 text-xs text-muted">{label}<div className="mt-0.5 text-base text-ink">{children}</div></label>;
+}
+
 function SumitBadge({ r }) {
   if (r.status !== 'approved') return <span className="text-muted">—</span>;
   if (r.sumit_status === 'none' && !r.paid_method) return <span className="text-muted text-xs">ממתין לתשלום</span>;
@@ -233,34 +238,32 @@ export default function SupplierInvoices() {
             {open.sumit_status === 'failed' && open.sumit_error && <div className="text-sm rounded p-2 border border-off text-off">סאמיט דחתה: {open.sumit_error}</div>}
             {locked && <div className="text-muted text-xs">ההוצאה {open.sumit_status === 'sent' ? 'כבר רשומה' : 'אולי רשומה'} בסאמיט — את פרטי החשבונית משנים שם. כאן אפשר לשנות הערה ומע״מ.</div>}
 
-            <Input placeholder="שם הספק *" value={form.supplier_name} onChange={set('supplier_name')} disabled={locked} />
+            <F label="שם הספק *"><Input value={form.supplier_name} onChange={set('supplier_name')} disabled={locked} /></F>
             <div className="flex gap-2 flex-wrap">
-              <Input className="flex-1 min-w-32" dir="ltr" inputMode="numeric" placeholder="ח.פ / עוסק" value={form.supplier_tax_id} onChange={set('supplier_tax_id')} disabled={locked} />
-              <Input className="flex-1 min-w-32" dir="ltr" placeholder="מס׳ חשבונית" value={form.invoice_number} onChange={set('invoice_number')} disabled={locked} />
-            </div>
-            <div className="flex gap-2 flex-wrap items-center">
-              <label className="text-muted text-sm flex items-center gap-1 flex-1 min-w-40">תאריך *
-                <Input dir="ltr" type="date" value={form.invoice_date} onChange={set('invoice_date')} disabled={locked} />
-              </label>
-              <Input className="flex-1 min-w-32" placeholder="קטגוריה *" list="supplier-inv-cats" value={form.category} onChange={set('category')} disabled={locked} />
-              <datalist id="supplier-inv-cats">{(data?.categories || []).map((c) => <option key={c} value={c} />)}</datalist>
+              <F label="ח.פ / עוסק מורשה"><Input dir="ltr" inputMode="numeric" value={form.supplier_tax_id} onChange={set('supplier_tax_id')} disabled={locked} /></F>
+              <F label="מס׳ חשבונית"><Input dir="ltr" value={form.invoice_number} onChange={set('invoice_number')} disabled={locked} /></F>
             </div>
             <div className="flex gap-2 flex-wrap">
-              <Input className="flex-1 min-w-32" dir="ltr" type="number" min="0" step="0.01" placeholder="סכום כולל מע״מ ב-₪ *" value={form.amount} onChange={set('amount')} disabled={locked} />
-              <Input className="flex-1 min-w-32" dir="ltr" type="number" min="0" step="0.01" placeholder="מתוכו מע״מ ב-₪" value={form.vat} onChange={set('vat')} />
+              <F label="תאריך החשבונית *"><Input dir="ltr" type="date" value={form.invoice_date} onChange={set('invoice_date')} disabled={locked} /></F>
+              <F label="קטגוריה *">
+                <Input list="supplier-inv-cats" value={form.category} onChange={set('category')} disabled={locked} />
+                <datalist id="supplier-inv-cats">{(data?.categories || []).map((c) => <option key={c} value={c} />)}</datalist>
+              </F>
             </div>
-            <div className="flex gap-2 flex-wrap items-center">
-              <Select className="flex-1 min-w-36" value={form.paid_method} onChange={set('paid_method')} disabled={locked}>
-                <option value="">טרם שולם</option>
-                {Object.entries(methods).map(([v, he]) => <option key={v} value={v}>שולם — {he}</option>)}
-              </Select>
-              {form.paid_method && (
-                <label className="text-muted text-sm flex items-center gap-1 flex-1 min-w-40">שולם ב־
-                  <Input dir="ltr" type="date" value={form.paid_on} onChange={set('paid_on')} disabled={locked} />
-                </label>
-              )}
+            <div className="flex gap-2 flex-wrap">
+              <F label="סכום כולל מע״מ (₪) *"><Input dir="ltr" type="number" min="0" step="0.01" value={form.amount} onChange={set('amount')} disabled={locked} /></F>
+              <F label="מתוכו מע״מ (₪)"><Input dir="ltr" type="number" min="0" step="0.01" value={form.vat} onChange={set('vat')} /></F>
             </div>
-            <Input placeholder="הערה" value={form.note} onChange={set('note')} />
+            <div className="flex gap-2 flex-wrap">
+              <F label="תשלום">
+                <Select className="w-full" value={form.paid_method} onChange={set('paid_method')} disabled={locked}>
+                  <option value="">טרם שולם</option>
+                  {Object.entries(methods).map(([v, he]) => <option key={v} value={v}>שולם — {he}</option>)}
+                </Select>
+              </F>
+              {form.paid_method && <F label="תאריך התשלום"><Input dir="ltr" type="date" value={form.paid_on} onChange={set('paid_on')} disabled={locked} /></F>}
+            </div>
+            <F label="הערה"><Input value={form.note} onChange={set('note')} /></F>
             {sumitOn && !form.paid_method && !locked && <div className="text-muted text-xs">סאמיט מקבלת הוצאה רק עם אופן התשלום. חשבונית שטרם שולמה תישמר בזימנא, ותישלח לסאמיט כשתסמנו ששולמה.</div>}
 
             <div className="flex gap-2 flex-wrap justify-between pt-1">
