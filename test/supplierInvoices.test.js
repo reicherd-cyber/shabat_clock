@@ -84,3 +84,40 @@ test('expenseBody: one VAT-inclusive line, the payment that Sumit insists on, ou
   assert.throws(() => expenseBody({ supplierName: 'x', amount: 10, category: 'c', paidMethod: null })); // unpaid is never sent
   assert.throws(() => expenseBody({ supplierName: 'x', amount: 0, category: 'c', paidMethod: 'cash' }));
 });
+
+// ── by email ──
+const { invoiceAttachments, senderOf, emailAnswer } = await import('../src/services/supplierInvoiceEmail.js');
+const pdf = (n = 100) => Buffer.concat([Buffer.from('%PDF-1.7 '), Buffer.alloc(n, 0x20)]);
+const jpg = (n) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(n, 1)]);
+
+test('invoiceAttachments: PDFs and real photos are kept; logos, signatures and other files are not', () => {
+  const parsed = { attachments: [
+    { filename: 'invoice.pdf', content: pdf() },
+    { filename: 'logo.jpg', content: jpg(3000) }, // too small to be an invoice
+    { filename: 'scan.jpg', content: jpg(60_000) },
+    { filename: 'inline.jpg', content: jpg(60_000), contentDisposition: 'inline' }, // part of the mail body
+    { filename: 'run.exe', content: Buffer.from('MZ............') },
+    { filename: 'empty.pdf', content: Buffer.alloc(0) },
+    { filename: null, content: pdf() },
+  ] };
+  assert.deepEqual(invoiceAttachments(parsed).map((a) => a.name), ['invoice.pdf', 'scan.jpg', 'email.pdf']);
+  assert.deepEqual(invoiceAttachments({}), []);
+  assert.deepEqual(invoiceAttachments(null), []);
+});
+
+test('senderOf: the From address, lower-cased', () => {
+  assert.equal(senderOf({ from: { value: [{ address: ' Boss@Example.COM ' }] } }), 'boss@example.com');
+  assert.equal(senderOf({}), null);
+});
+
+test('emailAnswer: says what was stored, what was not, and where to approve', () => {
+  const t = emailAnswer([
+    { ok: true, name: 'a.pdf', invoice: { supplier_name: 'בזק', invoice_number: '991', amount: '118.00', file_name: 'a.pdf', ai_note: null } },
+    { ok: false, name: 'b.pdf', error: 'הקובץ הזה כבר הועלה' },
+  ], 'https://x/admin/supplier-invoices');
+  assert.match(t, /החשבונית נשמרה וממתינה לאישור/);
+  assert.match(t, /בזק · חשבונית 991 · ₪118\.00/);
+  assert.match(t, /b\.pdf: לא נשמר — הקובץ הזה כבר הועלה/);
+  assert.match(t, /https:\/\/x\/admin\/supplier-invoices$/);
+  assert.match(emailAnswer([], 'u'), /לא מצאתי במייל קובץ/);
+});

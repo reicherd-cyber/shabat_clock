@@ -174,5 +174,16 @@ export function invoiceReply(r, url) {
     r.category && `קטגוריה: ${r.category}`,
   ].filter(Boolean);
   const head = r.ai_status === 'read' && lines.length ? `📄 החשבונית נשמרה וממתינה לאישור.\n${lines.join('\n')}` : '📄 החשבונית נשמרה, אבל לא הצלחתי לקרוא את הפרטים — צריך למלא אותם ידנית.';
-  return `${head}${r.ai_note ? `\n⚠️ ${r.ai_note}` : ''}\n\nלבדיקה ואישור: ${url}`;
+  return `${head}${r.ai_note ? `\n⚠️ ${r.ai_note}` : ''}\n\nלאישור מכאן כתבו: אשר ${r.id}\n(ואם כבר שולמה: אשר ${r.id} מזומן / העברה / אשראי / צ'ק)\nלבדיקה ותיקון: ${url}`;
+}
+
+// Pure: "אשר", "אשר 12", "אשר חשבונית 12 העברה" → { id | null, method | null }; anything
+// else → null. The method words are the ways an invoice was paid.
+const PAID_WORDS = { 'מזומן': 'cash', 'העברה': 'transfer', 'העברה בנקאית': 'transfer', 'אשראי': 'credit', 'כרטיס': 'credit', 'כרטיס אשראי': 'credit', "צ'ק": 'check', 'צק': 'check', 'שיק': 'check', 'אחר': 'other' };
+export function invoiceApproveCommand(text) {
+  const m = /^(?:אשר|לאשר|מאשר|אישור)(?:\s+(?:את\s+)?(?:ה)?חשבונית)?(?:\s+(\d{1,9}))?(?:\s+(?:שולם\s+|שולמה\s+)?(?:ב)?(.+))?$/.exec(String(text || '').trim().replace(/\s+/g, ' '));
+  if (!m) return null;
+  const word = m[2] ? m[2].trim().replace(/[.!]+$/, '') : null;
+  if (word && !PAID_WORDS[word]) return null; // "אשר את ההזמנה של כהן" is not ours
+  return { id: m[1] ? Number(m[1]) : null, method: word ? PAID_WORDS[word] : null };
 }

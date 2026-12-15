@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { adminApi } from '../api.js';
 import { Button, Input, Select, Modal, ErrorNote, useAsync } from '../ui.jsx';
-import { Plus, Minus, Trash2, Link2, FileText, Copy, Check, Send, Mail, MessageCircle, Pencil } from 'lucide-react';
+import { Plus, Minus, Trash2, Link2, FileText, Copy, Check, Send, Mail, MessageCircle, Pencil, Ban } from 'lucide-react';
 
 // The orders of one sales card (ליד) — everything that can be done with an order,
 // in one place for every page that shows them (the sales card in מכירות ולידים, the
@@ -79,6 +79,7 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
   const [editQuote, setEditQuote] = useState(null); // { id, description, amount, notes, valid_until, sent }
   const [quoteAct, setQuoteAct] = useState(null); // { type: 'approve' | 'cancel', q } awaiting confirmation
   const [issueInv, setIssueInv] = useState(null); // payment pending 'issue invoice now' confirmation
+  const [cancelInv, setCancelInv] = useState(null); // { p, reason } — an invoice awaiting the 'cancel it' confirmation
   // wa.me wants an international number without + or leading zero.
   const waNumber = (phone) => { const d = String(phone || '').split(',')[0].replace(/\D/g, ''); return d.startsWith('0') ? `972${d.slice(1)}` : d; };
   // A proforma shared by WhatsApp or a copied link counts as sent (the customer's page shows it from then on).
@@ -270,6 +271,13 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
                     <Send size={12} />שלח
                   </button>
                 )}
+                {/* ביטול חשבונית (חשבונית זיכוי) — רק לחשבונית שסאמיט הפיקה */}
+                {p.doc_number && p.doc_provider === 'sumit' && (
+                  <button type="button" title={p.credit_state === 'issuing' ? 'ביטול קודם לא הושלם' : 'ביטול החשבונית בחשבונית זיכוי'} onClick={() => { setError(null); setCancelInv({ p, reason: '' }); }}
+                    className="inline-flex items-center gap-1 text-xs font-semibold rounded-full border border-[#92400E] text-[#92400E] px-2.5 py-1 hover:bg-[#FEF4D6] cursor-pointer">
+                    <Ban size={12} />{p.credit_state === 'issuing' ? 'ביטול לא הושלם' : 'בטל חשבונית'}
+                  </button>
+                )}
                 {!p.doc_url && !p.doc_type && canInvoice(p.method) && (
                   <button type="button" onClick={() => { setError(null); setIssueInv(p); }}
                     className="inline-flex items-center gap-1 text-xs font-semibold rounded-full border border-accent text-accent px-2.5 py-1 hover:bg-surface2 cursor-pointer">
@@ -287,6 +295,18 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
                   onClick={() => { setError(null); setDelPay(p); }}>
                   <Trash2 size={13} />
                 </button>
+              </div>
+            ))}
+            {(o.credited || []).map((p) => (
+              <div key={`c${p.id}`} className="flex items-center gap-2 flex-wrap text-sm text-muted">
+                <span className="line-through">{ils(p.amount)}</span>
+                <span>חשבונית {p.doc_number} בוטלה · {fmtD(p.credit_at)}{p.credit_reason ? ` · ${p.credit_reason}` : ''}</span>
+                {p.credit_doc_url && (
+                  <a href={p.credit_doc_url} target="_blank" rel="noreferrer" title="פתיחת חשבונית הזיכוי (PDF)"
+                    className="inline-flex items-center gap-1 text-xs font-semibold rounded-full border border-line px-2.5 py-1 hover:bg-surface2">
+                    <FileText size={12} />חשבונית זיכוי {p.credit_doc_number}
+                  </a>
+                )}
               </div>
             ))}
             {o.proforma_number && o.status !== 'cancelled' && left > 0 && (
@@ -604,6 +624,29 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
                 await changed();
               })}>כן, הפק חשבונית</Button>
               <Button variant="ghost" onClick={() => setIssueInv(null)}>ביטול</Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* ביטול חשבונית — רק אחרי אישור */}
+      <Modal open={!!cancelInv} onClose={() => setCancelInv(null)} title="לבטל את החשבונית?">
+        {cancelInv && (
+          <div className="space-y-3">
+            <p className="text-sm">חשבונית <b>{cancelInv.p.doc_number}</b> על סך <b>{ils(cancelInv.p.amount)}</b> תבוטל: {docs.name} תפיק עבורה <b>חשבונית זיכוי</b>, והתשלום יוסר מההזמנה (היתרה לתשלום תגדל בהתאם).</p>
+            <p className="text-xs rounded-[10px] bg-[#FEF4D6] text-[#92400E] px-3 py-2">
+              אי אפשר לבטל את הביטול. הכסף עצמו אינו מוחזר ללקוח מכאן — החזר, אם צריך, מבצעים בנפרד.
+              {cancelInv.p.credit_state === 'issuing' && ' ביטול קודם לא הושלם: המערכת תבדוק קודם אם חשבונית הזיכוי כבר קיימת.'}
+            </p>
+            <Input placeholder="סיבת הביטול (לשימוש פנימי)" maxLength={255} value={cancelInv.reason} onChange={(e) => setCancelInv({ ...cancelInv, reason: e.target.value })} />
+            <ErrorNote error={error} />
+            <div className="flex gap-2">
+              <Button variant="danger" disabled={busy} onClick={() => run(async () => {
+                await adminApi.post(`/crm/payments/${cancelInv.p.id}/cancel-invoice`, { reason: cancelInv.reason });
+                setCancelInv(null);
+                await changed();
+              })}>כן, בטל חשבונית</Button>
+              <Button variant="ghost" onClick={() => setCancelInv(null)}>השאר כמו שהיא</Button>
             </div>
           </div>
         )}

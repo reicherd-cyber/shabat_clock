@@ -24,7 +24,7 @@ import { createOrder, addPayment, leadForUser, staleItemsAfterEdit } from '../..
 import { buildCatalog, priceOrder } from '../../services/catalog.js';
 import { createQuote, listQuotes, quoteWithLead, approveQuote, cleanValidUntil, quoteLock } from '../../services/quotes.js';
 import { cardPayStatus, ensurePayToken, proformaCurrent, orderWithLead } from '../../services/cardcom.js';
-import { createManualDocument, createProformaDocument, docsStatus, docMethods, docsProviderName, invoiceOrderLock, docColumns, DOC_SET_SQL } from '../../services/invoicing.js';
+import { createManualDocument, createProformaDocument, docsStatus, docMethods, docsProviderName, invoiceOrderLock, docColumns, DOC_SET_SQL, cancelPaymentInvoice } from '../../services/invoicing.js';
 import { contactCard } from '../../services/contactCard.js';
 import { ensureContact } from '../../services/contacts.js';
 import { bridgeCall, callMode } from '../../services/outboundCall.js';
@@ -45,6 +45,7 @@ import { getFinance, createFinanceEntry, updateFinanceEntry, softDeleteFinanceEn
 import {
   listInvoices, getInvoice, readInvoiceFile, uploadInvoice, readInvoice, updateInvoice, approveInvoice, sendToSumit, deleteInvoice, restoreInvoice,
 } from '../../services/supplierInvoices.js';
+import { getPeriodClose } from '../../services/periodClose.js';
 import { recentFailureCount } from '../../services/authFailures.js';
 import { auditLog } from '../../services/audit.js';
 import { listPasskeys, registrationOptions, registerPasskey, deletePasskey, rpId as passkeyRpId } from '../../services/passkeys.js';
@@ -730,6 +731,11 @@ adminRouter.get('/history', async (req, res, next) => {
   try {
     res.json(await getAdminHistory(req.query));
   } catch (e) { next(e); }
+});
+
+// ── period close (סגירת תקופה): what is missing before a VAT period is reported ──
+adminRouter.get('/finance/period-close', async (req, res, next) => {
+  try { res.json(await getPeriodClose({ from: req.query.from, to: req.query.to })); } catch (e) { next(e); }
 });
 
 // ── supplier invoices (חשבוניות ספקים): the invoices the company receives ──
@@ -1993,7 +1999,12 @@ adminRouter.get('/crm/leads/:id', async (req, res, next) => {
     const payments = orders.length
       ? await query(`SELECT * FROM crm_payments WHERE order_id IN (${orders.map(() => '?').join(',')}) AND deleted_at IS NULL ORDER BY paid_on, id`, orders.map((o) => o.id))
       : [];
-    res.json({ ...lead, orders: orders.map((o) => ({ ...o, payments: payments.filter((p) => p.order_id === o.id) })), quotes: await listQuotes(lead.id) });
+    // Payments whose invoice was cancelled (a credit document was issued): no longer
+    // part of what was paid, shown on the order as history.
+    const credited = orders.length
+      ? await query(`SELECT id, order_id, amount, method, paid_on, doc_number, credit_doc_number, credit_doc_url, credit_at, credit_reason FROM crm_payments WHERE order_id IN (${orders.map(() => '?').join(',')}) AND credit_state = 'done' ORDER BY credit_at, id`, orders.map((o) => o.id))
+      : [];
+    res.json({ ...lead, orders: orders.map((o) => ({ ...o, payments: payments.filter((p) => p.order_id === o.id), credited: credited.filter((p) => p.order_id === o.id) })), quotes: await listQuotes(lead.id) });
   } catch (e) { next(e); }
 });
 
@@ -2301,6 +2312,19 @@ adminRouter.post('/crm/payments/:id/invoice', requireWrite, async (req, res, nex
     const o = await withNamedLock(invoiceOrderLock(own.order_id), 0, work);
     if (!o.locked) next(errors.validation(busyMsg));
   } catch (e) { next(e); }
+});
+
+// Cancel a payment's invoice: Sumit issues the credit document (חשבונית זיכוי) and the
+// payment leaves the order. Only for an invoice Sumit issued.
+adminRouter.post('/crm/payments/:id/cancel-invoice', requireWrite, async (req, res, next) => {
+  try {
+    const out = await cancelPaymentInvoice(req.params.id, { reason: req.body?.reason, actor: adminActor(req) });
+    audit(req, 'crm_payment_cancel_invoice', 'crm_payment', Number(req.params.id), { after: { invoice: out.invoice_number, credit: out.doc_number, mode: out.mode, reason: String(req.body?.reason || '').slice(0, 255) || null } });
+    res.json(out);
+  } catch (e) {
+    if (e?.code === 'CARDCOM_UNKNOWN') audit(req, 'crm_payment_cancel_invoice', 'crm_payment', Number(req.params.id), { after: { outcome: 'unknown' } });
+    next(e);
+  }
 });
 
 // Email a payment's invoice to the customer (from the Zimna sender, logged in the

@@ -73,7 +73,7 @@ const ACTIONS = {
   crm_lead_create: 'יצירת {e}', crm_lead_update: 'עדכון {e}', crm_order_create: 'יצירת {e}', crm_order_update: 'עדכון {e}',
   crm_payment_create: 'רישום {e}', crm_payment_delete: 'מחיקת {e}',
   crm_quote_create: 'יצירת {e}', crm_quote_update: 'עדכון {e}', crm_quote_send: 'שליחת {e} ללקוח', crm_quote_approve: 'אישור {e} (נפתחה הזמנה)',
-  'supplier_invoice.upload': 'העלאת {e}', 'supplier_invoice.update': 'עדכון {e}', 'supplier_invoice.approve': 'אישור {e}', 'supplier_invoice.send': 'שליחת {e} לסאמיט', 'supplier_invoice.delete': 'מחיקת {e}', 'supplier_invoice.restore': 'שחזור {e}',
+  'crm_payment_cancel_invoice': 'ביטול חשבונית של {e}', 'supplier_invoice.upload': 'העלאת {e}', 'supplier_invoice.update': 'עדכון {e}', 'supplier_invoice.approve': 'אישור {e}', 'supplier_invoice.send': 'שליחת {e} לסאמיט', 'supplier_invoice.delete': 'מחיקת {e}', 'supplier_invoice.restore': 'שחזור {e}',
   'finance.create': 'יצירת {e}', 'finance.update': 'עדכון {e}', 'finance.delete': 'מחיקת {e}', 'finance.restore': 'שחזור {e}',
 };
 const actionLabel = (action, entity) => {

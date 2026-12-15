@@ -376,3 +376,42 @@ export async function sumitExpense(args, { recover = false } = {}) {
   if (!data.DocumentID) throw new Error('Sumit addexpense: no document id in the answer');
   return { ext_id: Number(data.DocumentID), doc_number: null, mode };
 }
+
+// ── cancelling a document (credit) ────────────────────────────────────────────
+// POST /accounting/documents/cancel/ { DocumentID } issues the credit document of a
+// final document and returns its id, number and link. Checked on the test business
+// (12.2026): Sumit does NOT refuse a second cancel of the same document — it issues a
+// second credit — and the credit carries the ORIGINAL document's description. So the
+// caller claims the payment first, and a credit that may already exist is looked up
+// by that description (types 5-7, today) before anything is sent again.
+export const SUMIT_CREDIT_TYPES = [5, 6, 7];
+export async function sumitFindCredit(ref, mode = sumitMode()) {
+  if (!ref) return null;
+  const day = today();
+  const data = await sumit('/accounting/documents/list/', { DocumentTypes: SUMIT_CREDIT_TYPES, DateFrom: day, DateTo: day, IncludeDrafts: false, Paging: { StartIndex: 0, PageSize: 1000 } });
+  const hit = (data.Documents || []).filter((d) => d && !d.IsDraft && d.DocumentNumber && String(d.Description || '').trim() === String(ref).trim()).pop();
+  return hit ? { doc_number: Number(hit.DocumentNumber), doc_url: hit.DocumentDownloadURL || null, ext_id: Number(hit.DocumentID) || null, mode } : null;
+}
+// `ref` = the description the original document was issued with (our reference).
+export async function sumitCancel({ extId, ref = null, recover = false, reason = null }) {
+  const id = Number(extId);
+  if (!id) throw notSent('לחשבונית הזאת אין מזהה בסאמיט — מבטלים אותה בסאמיט עצמה');
+  const mode = await sumitGuard();
+  if (ref && recover) {
+    let had;
+    try { had = await sumitFindCredit(ref, mode); } catch (e) { throw new Error(`Sumit: could not check for an existing credit document (${e.message})`); }
+    if (had) return { ...had, recovered: true };
+  }
+  let data;
+  try {
+    // Description is required by Sumit (a remark on the cancellation; the credit document itself keeps the original's description).
+    data = await sumit('/accounting/documents/cancel/', { DocumentID: id, Description: String(reason || '').trim().slice(0, 100) || 'ביטול חשבונית' });
+  } catch (e) {
+    if (e instanceof ApiError || !ref) throw e;
+    const had = await sumitFindCredit(ref, mode).catch(() => null);
+    if (had) return { ...had, recovered: true };
+    throw e;
+  }
+  if (!data.DocumentNumber) throw new Error('Sumit documents/cancel: no document number in the answer');
+  return { doc_number: Number(data.DocumentNumber), doc_url: data.DocumentDownloadURL || null, ext_id: Number(data.DocumentID) || null, mode };
+}

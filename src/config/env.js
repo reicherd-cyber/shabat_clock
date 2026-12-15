@@ -44,6 +44,9 @@ export const env = {
   ivrDevForwardUrl: process.env.IVR_DEV_FORWARD_URL || '',
   // Links in alert emails (monitor/guardian.js: unlock / revert).
   publicUrl: process.env.PUBLIC_URL || 'https://kosher-teltech.com',
+  // Supplier invoices by email: the secret the Cloudflare Email Worker presents
+  // (api/routes/internal.js). Empty = the endpoint does not exist.
+  supplierEmail: { secret: (process.env.SUPPLIER_EMAIL_SECRET || '').trim() },
   mqtt: {
     url: process.env.MQTT_URL || 'mqtt://localhost:1883',
     username: process.env.MQTT_SERVER_USER || '',

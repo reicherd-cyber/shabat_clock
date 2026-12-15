@@ -10,9 +10,9 @@ const C_EXPENSE = '#e11d48';
 const fmtNis = (n) => (n == null || n === '' ? '—' : '₪' + Number(n).toLocaleString('he-IL', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 const PERIOD_KEYS = ['today', 'yesterday', '7d', '30d', 'month', '3m', '6m', '12m', 'year', 'all', 'custom'];
 const SUMIT_HE = { none: 'לא נשלח', issuing: 'לא הושלם', sent: 'נרשם בסאמיט', failed: 'נדחה' };
-const FIELDS = ['supplier_name', 'supplier_tax_id', 'invoice_number', 'invoice_date', 'amount', 'vat', 'category', 'note', 'paid_method', 'paid_on'];
+const FIELDS = ['supplier_name', 'supplier_tax_id', 'invoice_number', 'invoice_date', 'amount', 'vat', 'category', 'note', 'paid_method', 'paid_on', 'recurring_id'];
 const formOf = (r) => Object.fromEntries(FIELDS.map((k) => [k, r[k] ?? '']));
-const bodyOf = (f) => ({ ...f, amount: f.amount === '' ? null : Number(f.amount), vat: f.vat === '' ? null : Number(f.vat) });
+const bodyOf = (f) => ({ ...f, amount: f.amount === '' ? null : Number(f.amount), vat: f.vat === '' ? null : Number(f.vat), recurring_id: f.recurring_id === '' ? null : Number(f.recurring_id) });
 
 function periodBounds(period, fromDate, toDate) {
   const b = rangeBounds(period, { fromDate, toDate });
@@ -263,6 +263,15 @@ export default function SupplierInvoices() {
               </F>
               {form.paid_method && <F label="תאריך התשלום"><Input dir="ltr" type="date" value={form.paid_on} onChange={set('paid_on')} disabled={locked} /></F>}
             </div>
+            {(data?.recurring || []).length > 0 && (
+              <F label="שייכת להוצאה קבועה">
+                <Select className="w-full" value={form.recurring_id} onChange={set('recurring_id')}>
+                  <option value="">לא — הוצאה בפני עצמה</option>
+                  {data.recurring.map((x) => <option key={x.id} value={x.id}>{x.title} · ₪{Number(x.amount).toLocaleString('he-IL')} {x.recurrence === 'monthly' ? 'לחודש' : 'לשנה'}</option>)}
+                </Select>
+              </F>
+            )}
+            {form.recurring_id && <div className="text-muted text-xs">ההוצאה הקבועה כבר נספרת בדף «הכנסות והוצאות», ולכן החשבונית הזאת לא תוסיף שם שורה נוספת.</div>}
             <F label="הערה"><Input value={form.note} onChange={set('note')} /></F>
             {sumitOn && !form.paid_method && !locked && <div className="text-muted text-xs">סאמיט מקבלת הוצאה רק עם אופן התשלום. חשבונית שטרם שולמה תישמר בזימנא, ותישלח לסאמיט כשתסמנו ששולמה.</div>}
 
@@ -288,7 +297,7 @@ export default function SupplierInvoices() {
               <b>{form.supplier_name}</b>{form.invoice_number ? ` · חשבונית ${form.invoice_number}` : ''} · {form.invoice_date} · <b dir="ltr">{fmtNis(form.amount)}</b> · {form.category}
             </div>
             <ul className="text-sm list-disc pr-5 space-y-1">
-              <li>ההוצאה תיכנס לדף «הכנסות והוצאות».</li>
+              <li>{form.recurring_id ? 'החשבונית תשויך להוצאה הקבועה (בלי שורה נוספת בדף «הכנסות והוצאות»).' : 'ההוצאה תיכנס לדף «הכנסות והוצאות».'}</li>
               {sumitOn && form.paid_method && <li>ההוצאה תירשם בסאמיט, עם הקובץ ({methods[form.paid_method]}). אחרי זה את הפרטים משנים בסאמיט.</li>}
               {sumitOn && !form.paid_method && <li>היא לא תישלח לסאמיט עכשיו, כי לא צוין איך שולמה.</li>}
               {!sumitOn && <li>השרת הזה אינו מחובר לסאמיט — ההוצאה תישמר בזימנא בלבד.</li>}

@@ -82,7 +82,7 @@ const monthKey = (s) => String(s).slice(0, 7); // 'YYYY-MM'
 
 // All occurrence dates of an entry inside [from, to] (inclusive, 'YYYY-MM-DD').
 // Monthly occurrences clamp day-of-month to short months (31st → Feb 28).
-function occurrences(entry, from, to) {
+export function occurrences(entry, from, to) {
   const start = dateStr(new Date(entry.entry_date));
   const stop = entry.end_date ? dateStr(new Date(entry.end_date)) : to;
   const last = stop < to ? stop : to;

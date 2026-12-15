@@ -217,3 +217,17 @@ test('a supplier invoice on WhatsApp is stored only in admin mode, and a documen
   assert.match(src, /if \(session\.state !== 'ADMIN'\) \{/);
   assert.match(src, /!msg\.media\.image && !msg\.media\.document && sttEnabled\(\)/);
 });
+
+test('invoiceApproveCommand: "אשר", with a number, with how it was paid — and nothing else', async () => {
+  const { invoiceApproveCommand } = await import('../src/whatsapp/parse.js');
+  assert.deepEqual(invoiceApproveCommand('אשר'), { id: null, method: null });
+  assert.deepEqual(invoiceApproveCommand(' אשר 12 '), { id: 12, method: null });
+  assert.deepEqual(invoiceApproveCommand('אשר חשבונית 12 העברה'), { id: 12, method: 'transfer' });
+  assert.deepEqual(invoiceApproveCommand('אשר 7 שולם במזומן'), { id: 7, method: 'cash' });
+  assert.deepEqual(invoiceApproveCommand("לאשר את החשבונית 3 צ'ק"), { id: 3, method: 'check' });
+  assert.deepEqual(invoiceApproveCommand('אשר אשראי'), { id: null, method: 'credit' });
+  assert.equal(invoiceApproveCommand('אשר את ההזמנה של כהן'), null); // the secretary's, not ours
+  assert.equal(invoiceApproveCommand('תאשר לי את הליד'), null);
+  assert.equal(invoiceApproveCommand('מה מאושר?'), null);
+  assert.equal(invoiceApproveCommand(''), null);
+});

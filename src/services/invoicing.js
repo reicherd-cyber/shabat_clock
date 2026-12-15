@@ -22,7 +22,7 @@ import {
   orderWithLead, cardcomStatus, MANUAL_DOC_METHODS,
   createManualDocument as cardcomManualDocument, createProformaDocument as cardcomProformaDocument,
 } from './cardcom.js';
-import { sumitConfigured, sumitMode, sumitInvoiceReceipt, sumitProforma, SUMIT_DOC_METHODS } from './sumit.js';
+import { sumitConfigured, sumitMode, sumitInvoiceReceipt, sumitProforma, sumitCancel, SUMIT_DOC_METHODS } from './sumit.js';
 
 // One invoice attempt at a time per ORDER, whoever starts it: the office recording a
 // payment with an invoice, the office issuing / retrying one later (api/routes/admin.js),
@@ -239,4 +239,52 @@ export async function sweepCardInvoices({ everyMs = 10 * 60_000, now = Date.now(
     tried += 1;
     await issueCardDocumentSoon(r.id, { orderId: r.order_id, amount: Number(r.amount), test: r.mode === 'test', recover: true });
   }
+}
+
+// ── cancelling an invoice (חשבונית זיכוי) ───────────────────────────────────────
+// Pure: may this payment's invoice be cancelled from here, and if not, why.
+export function cancelBlocker(p, provider) {
+  if (!p) return 'התשלום לא נמצא';
+  if (p.credit_state === 'done') return 'החשבונית הזאת כבר בוטלה';
+  if (!p.doc_number) return 'לתשלום הזה אין חשבונית';
+  if (p.doc_provider !== 'sumit' || !p.doc_ext_id) return 'ביטול מכאן אפשרי רק לחשבונית שהופקה בסאמיט — את החשבונית הזאת מבטלים במערכת שהפיקה אותה';
+  if (provider !== 'sumit') return 'השרת הזה אינו מפיק מסמכים בסאמיט';
+  return null;
+}
+
+// Cancel the invoice of one payment: Sumit issues the credit document, and the payment
+// leaves the order (soft-deleted — the order's balance grows back; a refund of the
+// money itself is a separate act). One at a time per order; claimed before Sumit is
+// called, because Sumit would issue a second credit for a second request.
+// Returns { doc_number, doc_url }.
+export async function cancelPaymentInvoice(paymentId, { reason = null, actor = null } = {}) {
+  const id = Number(paymentId);
+  const [own] = await query('SELECT order_id FROM crm_payments WHERE id = ?', [id]);
+  if (!own) throw errors.notFound();
+  const r = await withNamedLock(invoiceOrderLock(own.order_id), 0, async () => {
+    const [p] = await query('SELECT id, order_id, doc_number, doc_provider, doc_ext_id, credit_state, deleted_at FROM crm_payments WHERE id = ?', [id]);
+    const why = cancelBlocker(p, invoiceProvider());
+    if (why) throw errors.validation(why);
+    if (p.deleted_at && p.credit_state !== 'issuing') throw errors.validation('התשלום הזה נמחק');
+    const stuck = p.credit_state === 'issuing';
+    if (!stuck) {
+      const claim = await query("UPDATE crm_payments SET credit_state = 'issuing' WHERE id = ? AND credit_state IS NULL", [id]);
+      if (!claim.affectedRows) throw errors.validation('ביטול החשבונית כבר מתבצע');
+    }
+    let doc;
+    try {
+      doc = await sumitCancel({ extId: p.doc_ext_id, ref: docRef(p.order_id, p.id), recover: stuck, reason });
+    } catch (e) {
+      if (e instanceof ApiError) { await query("UPDATE crm_payments SET credit_state = NULL WHERE id = ? AND credit_state = 'issuing'", [id]).catch(() => {}); throw e; }
+      console.error(`[sumit] cancel of invoice ${p.doc_number} (payment ${id}) — outcome unknown: ${e.message}`);
+      throw new ApiError(502, 'CARDCOM_UNKNOWN', 'סאמיט לא ענתה ולא ידוע אם חשבונית הזיכוי הופקה. לחצו שוב על ״בטל חשבונית״ — המערכת תבדוק בסאמיט לפני שתנסה שוב.');
+    }
+    await query(
+      `UPDATE crm_payments SET credit_state = 'done', credit_doc_number = ?, credit_doc_url = ?, credit_doc_ext_id = ?, credit_at = UTC_TIMESTAMP(),
+              credit_reason = ?, credit_by = ?, deleted_at = COALESCE(deleted_at, UTC_TIMESTAMP()) WHERE id = ?`,
+      [doc.doc_number, doc.doc_url, doc.ext_id, String(reason || '').trim().slice(0, 255) || null, actor, id]);
+    return { doc_number: doc.doc_number, doc_url: doc.doc_url, invoice_number: p.doc_number, mode: doc.mode };
+  });
+  if (!r.locked) throw errors.validation('פעולה אחרת על החשבוניות של ההזמנה הזאת מתבצעת כרגע — נסו שוב בעוד רגע');
+  return r.value;
 }

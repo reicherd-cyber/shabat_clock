@@ -37,7 +37,8 @@ import { getSession, saveSession, resetSession } from './session.js';
 import { sendText, sendButtons, markRead, downloadMedia } from './client.js';
 import { transcribeVoice, sttEnabled } from './stt.js';
 import { readMacFromImage, IMAGE_MAX_BYTES } from './vision.js';
-import { uploadInvoice } from '../services/supplierInvoices.js';
+import { uploadInvoice, approveInvoice, getInvoice } from '../services/supplierInvoices.js';
+import { localParts } from '../services/time.js';
 import { serialByKey } from './queue.js';
 import { adminByPhone, adminTrigger } from '../services/adminAssistant.js';
 import { secondFactorKind, issueAdminEmailCode, verifyAdminCode, makeAdminLink, adminLinkMatches } from '../services/adminSecondFactor.js';
@@ -47,7 +48,7 @@ import { recordFailure } from '../services/authFailures.js';
 import { secretaryTurn, executeProposals, isConfirmation, SECRETARY_HELP, logUsage as logSecretaryUsage } from '../services/secretary.js';
 import { userSecretaryTurn } from '../services/userSecretary.js';
 import { env } from '../config/env.js';
-import { confirmWord, isGreeting, isStatusRequest, looksLikeQuestion, isBareDigit, strayConfirmWord, splitLong, invoiceMedia, invoiceReply } from './parse.js';
+import { confirmWord, isGreeting, isStatusRequest, looksLikeQuestion, isBareDigit, strayConfirmWord, splitLong, invoiceMedia, invoiceReply, invoiceApproveCommand } from './parse.js';
 import { smallTalkAnswer } from '../services/supportRules.js';
 import { menuStart, step as menuStep, renderText, realIo } from '../services/serviceMenu.js';
 import { menuInput } from '../services/menuRouter.js';
@@ -353,6 +354,9 @@ async function adminGate({ phone, userId, user, admin, text, waId, buttonId, ses
       await sendText({ phone, userId, text: `✅ מצב מנהל כבר פעיל (עוד כ-${left} דקות). קישור טביעת אצבע נשלח רק בכניסה למצב מנהל: כתבו "לקוח" ואז "מנהל".`, kind: 'auth' });
       return true;
     }
+    // "אשר 12" — approve a supplier invoice that was handed in here (or on the page).
+    const approve = invoiceApproveCommand(text);
+    if (approve && await approveSupplierInvoiceFromWhatsapp({ phone, userId, admin, approve })) return true;
     await secretaryReply({ phone, userId, admin, text, waId, buttonId });
     return true;
   }
@@ -710,4 +714,36 @@ async function supplierInvoiceFromWhatsapp({ phone, userId, admin, msg }) {
     console.error(`[whatsapp] supplier invoice from ${phone} not stored:`, e.message);
     await say('לא הצלחתי לשמור את החשבונית. נסו שוב, או העלו אותה בדף חשבוניות ספקים.');
   }
+}
+
+// "אשר" / "אשר 12" / "אשר 12 העברה" inside admin mode → approve that supplier invoice
+// (without a number: the last one this admin handed in during the past hour). Returns
+// false when there is no such invoice, so the words go on to the secretary as usual.
+async function approveSupplierInvoiceFromWhatsapp({ phone, userId, admin, approve }) {
+  const say = (text) => sendText({ phone, userId, text, kind: 'secretary' });
+  let id = approve.id;
+  if (!id) {
+    const [last] = await query(
+      "SELECT id FROM supplier_invoices WHERE created_by = ? AND status = 'draft' AND deleted_at IS NULL AND created_at > UTC_TIMESTAMP() - INTERVAL 1 HOUR ORDER BY id DESC LIMIT 1",
+      [`admin:${admin.id}`]);
+    if (!last) return false;
+    id = last.id;
+  }
+  let r;
+  try { r = await getInvoice(id); } catch { if (approve.id) { await say(`לא מצאתי חשבונית ספק מספר ${id}.`); return true; } return false; }
+  if (r.deleted_at) { await say(`חשבונית ${id} נמחקה.`); return true; }
+  if (r.status === 'approved' && !approve.method) { await say(`חשבונית ${id} כבר מאושרת.`); return true; }
+  const lp = localParts(new Date(), 'Asia/Jerusalem');
+  const today = `${lp.y}-${String(lp.mo).padStart(2, '0')}-${String(lp.d).padStart(2, '0')}`;
+  try {
+    const out = await approveInvoice(id, approve.method ? { paid_method: approve.method, paid_on: r.paid_on || today } : {}, `admin:${admin.id}`);
+    logAction({ type: 'admin', id: admin.id }, 'supplier_invoice.approve', 'supplier_invoice', id, { after: { via: 'whatsapp', sumit: out.sumit } }).catch(() => {});
+    const i = out.invoice;
+    await say(`✅ חשבונית ${id} אושרה: ${i.supplier_name} · ₪${Number(i.amount).toLocaleString('he-IL', { minimumFractionDigits: 2 })}${i.category ? ` · ${i.category}` : ''}\n${out.message || ''}`.trim());
+  } catch (e) {
+    if (e?.status && e.status < 500) { await say(`החשבונית לא אושרה: ${e.message}\nלתיקון: ${env.publicUrl}/admin/supplier-invoices`); return true; }
+    console.error(`[whatsapp] supplier invoice ${id} not approved:`, e.message);
+    await say('לא הצלחתי לאשר את החשבונית. נסו שוב, או אשרו אותה בדף חשבוניות ספקים.');
+  }
+  return true;
 }

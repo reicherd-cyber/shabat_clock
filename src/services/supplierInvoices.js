@@ -71,6 +71,11 @@ export function cleanFields(b = {}, partial = true) {
     if (b.paid_method && !PAID_METHODS[b.paid_method]) throw errors.validation('אמצעי התשלום אינו תקין');
     out.paid_method = b.paid_method || null;
   }
+  if (has('recurring_id')) {
+    const n = b.recurring_id === null || b.recurring_id === '' || b.recurring_id === undefined ? null : Number(b.recurring_id);
+    if (n !== null && (!Number.isInteger(n) || n <= 0)) throw errors.validation('ההוצאה הקבועה אינה תקינה');
+    out.recurring_id = n;
+  }
   if (has('paid_on')) {
     if (b.paid_on && !isDate(b.paid_on)) throw errors.validation('תאריך התשלום אינו תקין');
     out.paid_on = b.paid_on || null;
@@ -91,7 +96,7 @@ export function missingForApproval(r) {
 
 const COLS = `id, status, supplier_name, supplier_tax_id, invoice_number, DATE_FORMAT(invoice_date, '%Y-%m-%d') AS invoice_date,
   amount, vat, category, note, paid_method, DATE_FORMAT(paid_on, '%Y-%m-%d') AS paid_on, file_name, file_ext, file_mime, file_size,
-  ai_status, ai_note, sumit_status, sumit_doc_id, sumit_mode, sumit_error, sumit_at, finance_entry_id, approved_at, approved_by,
+  recurring_id, ai_status, ai_note, sumit_status, sumit_doc_id, sumit_mode, sumit_error, sumit_at, finance_entry_id, approved_at, approved_by,
   created_at, created_by, updated_at, deleted_at`;
 const filePath = (r) => path.join(DIR, `${Number(r.id)}.${r.file_ext}`);
 
@@ -121,6 +126,7 @@ export async function listInvoices({ from, to, status, sumit, paid, category, q,
     rows, drafts: Number(drafts?.n) || 0,
     categories: [...new Set([...CATEGORIES, ...cats.map((c) => c.category)])],
     methods: PAID_METHODS,
+    recurring: await query("SELECT id, title, amount, recurrence FROM finance_entries WHERE kind = 'expense' AND recurrence <> 'once' AND deleted_at IS NULL ORDER BY title"),
     sumit: { on: invoiceProvider() === 'sumit', configured: sumitConfigured() },
   };
 }
@@ -246,16 +252,29 @@ export async function updateInvoice(id, body, actor = null) {
     const blocked = LOCKED_IN_SUMIT.filter((k) => k in f && String(f[k] ?? '') !== String(r[k] ?? '') && !(k === 'amount' && Number(f[k]) === Number(r[k])));
     if (blocked.length) throw errors.validation('ההוצאה כבר נשלחה לסאמיט — את הפרטים האלה משנים שם. כאן אפשר לשנות רק את ההערה והמע"מ');
   }
+  if (f.recurring_id) {
+    const [rule] = await query("SELECT id FROM finance_entries WHERE id = ? AND kind = 'expense' AND recurrence <> 'once' AND deleted_at IS NULL", [f.recurring_id]);
+    if (!rule) throw errors.validation('ההוצאה הקבועה שנבחרה אינה קיימת');
+  }
   const keys = Object.keys(f);
   if (!keys.length) return r;
   await query(`UPDATE supplier_invoices SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = UTC_TIMESTAMP(), updated_by = ? WHERE id = ?`, [...keys.map((k) => f[k]), actor, r.id]);
   const now = await getInvoice(r.id);
-  if (now.finance_entry_id) await syncFinanceEntry(now);
-  return now;
+  if (now.status === 'approved') await syncFinanceEntry(now);
+  return getInvoice(r.id);
 }
 
 const financeTitle = (r) => `${r.supplier_name || 'ספק'}${r.invoice_number ? ` · חשבונית ${r.invoice_number}` : ''}`.slice(0, 120);
 async function syncFinanceEntry(r) {
+  // The bill of a recurring expense: the ledger's recurring rule already counts this
+  // money every month — a second entry would count it twice.
+  if (r.recurring_id) {
+    if (r.finance_entry_id) {
+      await query('UPDATE finance_entries SET deleted_at = COALESCE(deleted_at, UTC_TIMESTAMP()) WHERE id = ?', [r.finance_entry_id]);
+      await query('UPDATE supplier_invoices SET finance_entry_id = NULL WHERE id = ?', [r.id]);
+    }
+    return null;
+  }
   if (r.finance_entry_id) {
     await query('UPDATE finance_entries SET title = ?, category = ?, amount = ?, entry_date = ?, note = ? WHERE id = ?',
       [financeTitle(r), r.category, r.amount, r.invoice_date, r.note, r.finance_entry_id]);

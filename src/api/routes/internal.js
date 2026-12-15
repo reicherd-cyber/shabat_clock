@@ -10,12 +10,14 @@
 // (RECORDINGS_PUBLISH_SECRET, the same value in both .env files). It answers 404
 // anywhere but production, with no secret configured, or to a non-local caller —
 // the route does not exist as far as a prober can tell.
-import { Router } from 'express';
+import { Router, raw } from 'express';
 import { timingSafeEqual } from 'node:crypto';
 import { env } from '../../config/env.js';
 import { errors } from '../../config/errors.js';
 import { receivePublishedRecording } from '../../services/ivrAudio.js';
 import { logAction } from '../../services/audit.js';
+import { receiveInvoiceEmail, emailAnswer } from '../../services/supplierInvoiceEmail.js';
+import { sendEmail } from '../../services/email.js';
 
 export const internalRouter = Router();
 
@@ -44,5 +46,29 @@ internalRouter.post('/internal/recordings/publish', async (req, res, next) => {
     await logAction(adminId ? { type: 'admin', id: adminId } : { type: 'system', id: null },
       'publish_to_prod', 'ivr_recording', null, { key: out.key, text: out.text, voice: out.voice, via: 'dev' });
     res.json(out);
+  } catch (e) { next(e); }
+});
+
+// POST /api/v1/inbound/supplier-email — a raw email (RFC 822) from the Cloudflare Email
+// Worker of the invoices address (deploy/cloudflare/invoices-email-worker.js). Its
+// PDF / image attachments become supplier-invoice drafts. One guard a prober can meet:
+// the shared secret (SUPPLIER_EMAIL_SECRET, 24+ characters). Without it configured, or
+// with a wrong one, the route answers 404 — it does not exist. A sender that is not a
+// superadmin gets 403, which the Worker turns into a rejection of the message.
+function supplierSecretOk(given) {
+  const a = Buffer.from(String(given || ''));
+  const b = Buffer.from(env.supplierEmail.secret);
+  return b.length >= MIN_SECRET && a.length === b.length && timingSafeEqual(a, b);
+}
+internalRouter.post('/inbound/supplier-email', raw({ type: () => true, limit: '25mb' }), async (req, res, next) => {
+  try {
+    if (!supplierSecretOk(req.get('x-zimna-secret'))) throw errors.notFound();
+    if (!Buffer.isBuffer(req.body) || !req.body.length) throw errors.validation('empty message');
+    const out = await receiveInvoiceEmail(req.body);
+    await logAction({ type: 'admin', id: out.adminId }, 'supplier_invoice.email', 'supplier_invoice', null, { after: { from: out.sender, subject: out.subject, stored: out.stored, files: out.results.length } });
+    // The answer to the sender — not awaited: the Worker only needs to know it arrived.
+    sendEmail({ to: out.sender, subject: `חשבוניות ספקים: ${out.stored ? `נשמרו ${out.stored}` : 'לא נשמר דבר'}`, text: emailAnswer(out.results, `${env.publicUrl}/admin/supplier-invoices`), kind: 'חשבוניות ספקים', adminId: out.adminId })
+      .catch((e) => console.error('[supplier-invoice] answer email:', e.message));
+    res.json({ stored: out.stored, files: out.results.length });
   } catch (e) { next(e); }
 });

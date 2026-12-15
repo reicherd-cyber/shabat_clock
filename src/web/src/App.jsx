@@ -26,6 +26,7 @@ import AdminHistory from './admin/History.jsx';
 import VoiceCosts from './admin/VoiceCosts.jsx';
 import Finance from './admin/Finance.jsx';
 import SupplierInvoices from './admin/SupplierInvoices.jsx';
+import PeriodClose from './admin/PeriodClose.jsx';
 import { SupportInbox } from './admin/Support.jsx';
 import { Crm } from './admin/Crm.jsx';
 import { Orders } from './admin/Orders.jsx';
@@ -39,7 +40,7 @@ import {
   LayoutGrid, CalendarClock, CalendarDays, History as HistoryIcon, Settings as SettingsIcon,
   Activity, Users as UsersIcon, Plug, PhoneCall, GitBranch, Wallet, Mic,
   ShieldCheck, ScrollText, Database as DatabaseIcon, ChevronDown, AudioLines, Headset, Inbox, Handshake, ShoppingCart, ListChecks, MessageCircle, Mail, BookOpen,
-  ReceiptText,
+  ReceiptText, ClipboardCheck,
 } from 'lucide-react';
 
 // While impersonating, api.js blocks every mutation until this modal approves it
@@ -257,6 +258,7 @@ const ADMIN_NAV = [
     items: [
       { to: '/admin/finance', label: 'הכנסות והוצאות', Icon: Wallet, superadmin: true },
       { to: '/admin/supplier-invoices', label: 'חשבוניות ספקים', Icon: ReceiptText, superadmin: true },
+      { to: '/admin/period-close', label: 'סגירת תקופה', Icon: ClipboardCheck, superadmin: true },
       { to: '/admin/voice-costs', label: 'עלויות AI וקול', Icon: Mic, superadmin: true },
     ],
   },
@@ -493,6 +495,7 @@ export default function App() {
           <Route path="voice-costs" element={<VoiceCosts />} />
           <Route path="finance" element={<Finance />} />
           <Route path="supplier-invoices" element={<SupplierInvoices />} />
+          <Route path="period-close" element={<PeriodClose />} />
           <Route path="call-flow" element={<CallFlow />} />
           <Route path="recordings" element={<Recordings />} />
           <Route path="commands" element={<Commands />} />

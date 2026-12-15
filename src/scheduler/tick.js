@@ -744,6 +744,10 @@ export function startScheduler() {
           import('../services/sumitTaxLink.js')
             .then((m) => m.runTaxLinkReminder(day))
             .catch((e) => { lastTaxLinkDay = null; console.error('sumit tax-link reminder:', e.message); });
+          // …and, once a month, recurring expenses that still have no invoice.
+          import('../services/periodClose.js')
+            .then((m) => m.runRecurringReminder(day))
+            .catch((e) => console.error('recurring-invoices reminder:', e.message));
         }
       } catch (e) { console.error('sumit tax-link reminder:', e); }
       try {
