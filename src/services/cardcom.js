@@ -164,13 +164,13 @@ export async function cardcomStatus() {
   return { configured: Boolean(credsFor(mode)), mode };
 }
 
-// SUSPENDED (owner's decision, 2026-12-10): paying by card is switched off on the
-// LIVE terminal (production) until the accounting work (now on Sumit) is finished — no card
-// option for customers, no pay links from the office, no new payment pages. A server
-// in TEST mode (dev) keeps it, so the flow can still be tested there. Payments already
-// in flight are still verified and recorded (settle / webhook), and Cardcom documents
-// are not affected. To bring it back: set CARD_PAYMENTS_SUSPENDED_LIVE to false.
-export const CARD_PAYMENTS_SUSPENDED_LIVE = true;
+// The switch for paying by card on the LIVE terminal (production). It was off from
+// 2026-12-10 (owner's decision, while the accounting moved to Sumit) and is back on
+// since 2026-12-17: Cardcom charges the card, Sumit issues the invoice. When true:
+// no card option for customers, no pay links from the office, no new payment pages on
+// a live server; a TEST-mode server (dev) keeps card payments either way, and payments
+// already in flight are still verified and recorded (settle / webhook).
+export const CARD_PAYMENTS_SUSPENDED_LIVE = false;
 export const CARD_OFF_MSG = 'תשלום בכרטיס אשראי אינו זמין כרגע — לתשלום צרו קשר עם זימנא: 04-3131481';
 // Pure: status = { configured, mode }.
 export const cardPayAllowed = (status, suspended = CARD_PAYMENTS_SUSPENDED_LIVE) => Boolean(status?.configured) && !(suspended && status.mode === 'live');
@@ -389,6 +389,56 @@ export async function sweepPending({ budgetMs = 40_000 } = {}) {
   if (invoiceProvider() !== 'cardcom') {
     try { const { sweepCardInvoices } = await import('./invoicing.js'); await sweepCardInvoices(); } catch (e) { console.warn(`[invoice] sweep: ${e.message}`); }
   }
+}
+
+// ── giving the money back to the card (זיכוי) ─────────────────────────────────
+// Pure: may this payment's money be returned to the card from this server, and if not,
+// why. `p` = the crm_payments row, `tx` = its cardcom_transactions row. Only the whole
+// charge is returned, and only on the terminal that took it — the dev database is a
+// copy of production's, so a live charge must never be refunded from a test server.
+export function refundBlocker(p, tx, modeNow = modeFor()) {
+  if (!p || p.method !== 'credit' || !p.cardcom_tx_id) return 'התשלום הזה לא בוצע בכרטיס דרך קארדקום';
+  if (p.refund_state === 'done') return 'הכסף כבר הוחזר לכרטיס';
+  if (!tx || tx.status !== 'paid' || !(Number(tx.tranzaction_id) > 0)) return 'לא נמצאה עסקת הכרטיס של התשלום הזה';
+  if (tx.mode !== modeNow) return 'העסקה בוצעה במסוף אחר של קארדקום (אמיתי / בדיקות) — אי אפשר להחזיר אותה מהשרת הזה';
+  if (Math.abs(round2(p.amount) - round2(tx.amount)) >= 0.005) return 'סכום התשלום שונה מסכום העסקה בכרטיס — את ההחזר הזה מבצעים באתר קארדקום';
+  return null;
+}
+export const isCardPayment = (p) => Boolean(p && p.method === 'credit' && p.cardcom_tx_id);
+
+// Return the whole charge of one card payment to the card (Transactions/
+// RefundByTransactionId). Cardcom refuses a second refund of the same transaction
+// (AllowMultipleRefunds is off), which is what makes a retry safe. Claimed before
+// Cardcom is called; an answer that never came leaves refund_state 'issuing' — the
+// refund may exist. Returns { refund_tx_id }. The caller holds the order's lock.
+export async function refundCardPayment(paymentId, { actor = null } = {}) {
+  const id = Number(paymentId);
+  const [p] = await query('SELECT id, order_id, amount, method, cardcom_tx_id, refund_state FROM crm_payments WHERE id = ?', [id]);
+  const [tx] = p?.cardcom_tx_id ? await query('SELECT id, status, mode, amount, tranzaction_id FROM cardcom_transactions WHERE id = ?', [p.cardcom_tx_id]) : [];
+  const why = refundBlocker(p, tx);
+  if (why) throw errors.validation(why);
+  const c = credsFor(tx.mode);
+  if (!c || !c.apiPassword) throw errors.validation('אי אפשר להחזיר לכרטיס מכאן: סיסמת ה-API של קארדקום לא מוגדרת בשרת');
+  const stuck = p.refund_state === 'issuing';
+  const claim = await query("UPDATE crm_payments SET refund_state = 'issuing', refund_at = UTC_TIMESTAMP() WHERE id = ? AND (refund_state IS NULL OR refund_state = 'issuing')", [id]);
+  if (!claim.affectedRows) throw errors.validation('ההחזר לכרטיס כבר בוצע');
+  let res;
+  try {
+    res = await post('Transactions/RefundByTransactionId', { ApiName: c.apiName, ApiPassword: c.apiPassword, TransactionId: Number(tx.tranzaction_id) });
+  } catch (e) {
+    console.error(`[cardcom] refund of payment ${id} (transaction ${tx.tranzaction_id}) — outcome unknown: ${e.message}`);
+    throw new ApiError(502, 'CARDCOM_UNKNOWN', 'קארדקום לא ענתה ולא ידוע אם הכסף הוחזר לכרטיס. בדקו באתר קארדקום אם נרשמה עסקת זיכוי, ואז לחצו שוב על ״בטל חשבונית״.');
+  }
+  if (Number(res.ResponseCode) !== 0) {
+    // A first attempt that Cardcom refused changed nothing. A refusal on a RETRY may
+    // mean "already refunded" (the lost answer was a success) — keep the mark.
+    if (!stuck) await query("UPDATE crm_payments SET refund_state = NULL, refund_at = NULL WHERE id = ? AND refund_state = 'issuing'", [id]).catch(() => {});
+    throw errors.validation(`קארדקום דחה את ההחזר לכרטיס: ${res.Description || res.ResponseCode}${stuck ? ' — ייתכן שההחזר כבר בוצע בניסיון הקודם: בדקו באתר קארדקום, ואם כן בחרו ״ללא החזר לכרטיס״' : ''}`);
+  }
+  const refundTx = Number(res.NewTranzactionId) || null;
+  await query("UPDATE crm_payments SET refund_state = 'done', refund_tx_id = ?, refund_at = UTC_TIMESTAMP(), refund_by = ? WHERE id = ?", [refundTx, actor, id]);
+  console.log(`[cardcom] refunded payment ${id} of order ${p.order_id}: transaction ${tx.tranzaction_id} → refund ${refundTx}${tx.mode === 'test' ? ' (test)' : ''}`);
+  return { refund_tx_id: refundTx };
 }
 
 // Is the order's stored proforma still the request for what is owed NOW? Only while

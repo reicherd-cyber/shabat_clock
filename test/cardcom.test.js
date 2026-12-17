@@ -144,11 +144,29 @@ test('proformaCurrent: only while it asks for exactly what is owed on an open or
   assert.equal(proformaCurrent({ ...o, proforma_amount: '0.30' }, 0.1 + 0.2), true, 'float dust is not a difference');
 });
 
-test('card payments are suspended on the live terminal only: a test-mode server keeps them', async () => {
+test('card payments are on again on the live terminal; the switch still stops only a live server', async () => {
   const { cardPayAllowed, CARD_PAYMENTS_SUSPENDED_LIVE } = await import('../src/services/cardcom.js');
-  assert.equal(CARD_PAYMENTS_SUSPENDED_LIVE, true);
-  assert.equal(cardPayAllowed({ configured: true, mode: 'live' }), false);
+  assert.equal(CARD_PAYMENTS_SUSPENDED_LIVE, false);
+  assert.equal(cardPayAllowed({ configured: true, mode: 'live' }), true);
   assert.equal(cardPayAllowed({ configured: true, mode: 'test' }), true);
-  assert.equal(cardPayAllowed({ configured: false, mode: 'test' }), false);
-  assert.equal(cardPayAllowed({ configured: true, mode: 'live' }, false), true);
+  assert.equal(cardPayAllowed({ configured: false, mode: 'live' }), false);
+  assert.equal(cardPayAllowed({ configured: true, mode: 'live' }, true), false, 'switched off → no card on live');
+  assert.equal(cardPayAllowed({ configured: true, mode: 'test' }, true), true, '…but a test server keeps it');
+});
+
+test('a refund to the card: only a Cardcom card payment, the whole charge, on the terminal that took it, once', async () => {
+  const { refundBlocker, isCardPayment } = await import('../src/services/cardcom.js');
+  const p = { method: 'credit', cardcom_tx_id: 7, amount: '250.00', refund_state: null };
+  const tx = { status: 'paid', mode: 'live', amount: '250.00', tranzaction_id: 123456 };
+  assert.equal(refundBlocker(p, tx, 'live'), null);
+  assert.equal(isCardPayment(p), true);
+  assert.equal(isCardPayment({ method: 'credit', cardcom_tx_id: null }), false, 'a card payment typed in by hand');
+  assert.match(refundBlocker({ ...p, method: 'cash', cardcom_tx_id: null }, null, 'live'), /לא בוצע בכרטיס/);
+  assert.match(refundBlocker({ ...p, refund_state: 'done' }, tx, 'live'), /כבר הוחזר/);
+  assert.equal(refundBlocker({ ...p, refund_state: 'issuing' }, tx, 'live'), null, 'a lost answer may be tried again');
+  assert.match(refundBlocker(p, tx, 'test'), /מסוף אחר/, 'a live charge is never refunded from a test server');
+  assert.match(refundBlocker(p, { ...tx, mode: 'test' }, 'live'), /מסוף אחר/);
+  assert.match(refundBlocker(p, { ...tx, status: 'pending' }, 'live'), /לא נמצאה/);
+  assert.match(refundBlocker(p, { ...tx, tranzaction_id: null }, 'live'), /לא נמצאה/);
+  assert.match(refundBlocker({ ...p, amount: '200.00' }, tx, 'live'), /שונה מסכום העסקה/);
 });

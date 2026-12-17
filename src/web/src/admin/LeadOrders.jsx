@@ -273,7 +273,7 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
                 )}
                 {/* ביטול חשבונית (חשבונית זיכוי) — רק לחשבונית שסאמיט הפיקה */}
                 {p.doc_number && p.doc_provider === 'sumit' && (
-                  <button type="button" title={p.credit_state === 'issuing' ? 'ביטול קודם לא הושלם' : 'ביטול החשבונית בחשבונית זיכוי'} onClick={() => { setError(null); setCancelInv({ p, reason: '' }); }}
+                  <button type="button" title={p.credit_state === 'issuing' ? 'ביטול קודם לא הושלם' : 'ביטול החשבונית בחשבונית זיכוי'} onClick={() => { setError(null); setCancelInv({ p, reason: '', refund: null }); }}
                     className="inline-flex items-center gap-1 text-xs font-semibold rounded-full border border-[#92400E] text-[#92400E] px-2.5 py-1 hover:bg-[#FEF4D6] cursor-pointer">
                     <Ban size={12} />{p.credit_state === 'issuing' ? 'ביטול לא הושלם' : 'בטל חשבונית'}
                   </button>
@@ -300,7 +300,7 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
             {(o.credited || []).map((p) => (
               <div key={`c${p.id}`} className="flex items-center gap-2 flex-wrap text-sm text-muted">
                 <span className="line-through">{ils(p.amount)}</span>
-                <span>חשבונית {p.doc_number} בוטלה · {fmtD(p.credit_at)}{p.credit_reason ? ` · ${p.credit_reason}` : ''}</span>
+                <span>חשבונית {p.doc_number} בוטלה · {fmtD(p.credit_at)}{p.refund_state === 'done' ? ' · הכסף הוחזר לכרטיס' : ''}{p.credit_reason ? ` · ${p.credit_reason}` : ''}</span>
                 {p.credit_doc_url && (
                   <a href={p.credit_doc_url} target="_blank" rel="noreferrer" title="פתיחת חשבונית הזיכוי (PDF)"
                     className="inline-flex items-center gap-1 text-xs font-semibold rounded-full border border-line px-2.5 py-1 hover:bg-surface2">
@@ -631,25 +631,53 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
 
       {/* ביטול חשבונית — רק אחרי אישור */}
       <Modal open={!!cancelInv} onClose={() => setCancelInv(null)} title="לבטל את החשבונית?">
-        {cancelInv && (
+        {cancelInv && (() => {
+          // תשלום בכרטיס דרך קארדקום שהכסף שלו עוד לא הוחזר: חובה לבחור מה קורה עם הכסף
+          const cp = cancelInv.p;
+          const byCard = cp.method === 'credit' && !!cp.cardcom_tx_id;
+          const refunded = cp.refund_state === 'done';
+          const mustChoose = byCard && !refunded;
+          return (
           <div className="space-y-3">
             <p className="text-sm">חשבונית <b>{cancelInv.p.doc_number}</b> על סך <b>{ils(cancelInv.p.amount)}</b> תבוטל: {docs.name} תפיק עבורה <b>חשבונית זיכוי</b>, והתשלום יוסר מההזמנה (היתרה לתשלום תגדל בהתאם).</p>
+            {mustChoose && (
+              <div className="space-y-1.5">
+                <div className="text-sm font-semibold">מה קורה עם הכסף?</div>
+                <label className="flex items-start gap-2 text-sm cursor-pointer">
+                  <input type="radio" name="cancel-refund" className="mt-1" checked={cancelInv.refund === 'card'} onChange={() => setCancelInv({ ...cancelInv, refund: 'card' })} />
+                  <span>להחזיר <b>{ils(cp.amount)}</b> לכרטיס האשראי של הלקוח (דרך קארדקום)</span>
+                </label>
+                <label className="flex items-start gap-2 text-sm cursor-pointer">
+                  <input type="radio" name="cancel-refund" className="mt-1" checked={cancelInv.refund === 'none'} onChange={() => setCancelInv({ ...cancelInv, refund: 'none' })} />
+                  <span>ללא החזר לכרטיס (הכסף הוחזר או יוחזר בדרך אחרת, או שאינו מוחזר)</span>
+                </label>
+                {cp.refund_state === 'issuing' && <p className="text-xs text-[#92400E]">ניסיון קודם להחזיר לכרטיס לא קיבל תשובה מקארדקום. לפני שבוחרים, בדקו באתר קארדקום אם נרשמה עסקת זיכוי — אם כן, בחרו ״ללא החזר לכרטיס״.</p>}
+              </div>
+            )}
             <p className="text-xs rounded-[10px] bg-[#FEF4D6] text-[#92400E] px-3 py-2">
-              אי אפשר לבטל את הביטול. הכסף עצמו אינו מוחזר ללקוח מכאן — החזר, אם צריך, מבצעים בנפרד.
+              אי אפשר לבטל את הביטול.
+              {refunded && ' הכסף כבר הוחזר לכרטיס; נשאר להפיק את חשבונית הזיכוי.'}
+              {!byCard && ' הכסף עצמו אינו מוחזר ללקוח מכאן — החזר, אם צריך, מבצעים בנפרד.'}
+              {mustChoose && cancelInv.refund === 'card' && ' הכסף יוחזר לכרטיס קודם; אם קארדקום ידחה את ההחזר, החשבונית לא תבוטל.'}
               {cancelInv.p.credit_state === 'issuing' && ' ביטול קודם לא הושלם: המערכת תבדוק קודם אם חשבונית הזיכוי כבר קיימת.'}
             </p>
             <Input placeholder="סיבת הביטול (לשימוש פנימי)" maxLength={255} value={cancelInv.reason} onChange={(e) => setCancelInv({ ...cancelInv, reason: e.target.value })} />
             <ErrorNote error={error} />
             <div className="flex gap-2">
-              <Button variant="danger" disabled={busy} onClick={() => run(async () => {
-                await adminApi.post(`/crm/payments/${cancelInv.p.id}/cancel-invoice`, { reason: cancelInv.reason });
-                setCancelInv(null);
-                await changed();
-              })}>כן, בטל חשבונית</Button>
+              <Button variant="danger" disabled={busy || (mustChoose && !cancelInv.refund)} onClick={() => run(async () => {
+                try {
+                  await adminApi.post(`/crm/payments/${cancelInv.p.id}/cancel-invoice`, { reason: cancelInv.reason, ...(mustChoose ? { refund: cancelInv.refund } : {}) });
+                  setCancelInv(null);
+                } finally {
+                  // גם אחרי כישלון: ייתכן שהכסף כבר הוחזר לכרטיס — השורה צריכה להתעדכן
+                  await changed();
+                }
+              })}>{mustChoose && cancelInv.refund === 'card' ? 'כן, החזר לכרטיס ובטל חשבונית' : 'כן, בטל חשבונית'}</Button>
               <Button variant="ghost" onClick={() => setCancelInv(null)}>השאר כמו שהיא</Button>
             </div>
           </div>
-        )}
+          );
+        })()}
       </Modal>
 
       {/* קישור התשלום של הלקוח */}

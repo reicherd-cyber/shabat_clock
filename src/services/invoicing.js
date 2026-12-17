@@ -19,7 +19,7 @@ import { errors, ApiError } from '../config/errors.js';
 import { emailAllowed } from '../config/sandbox.js';
 import { invoiceProvider, PROVIDER_HE } from './invoiceProvider.js';
 import {
-  orderWithLead, cardcomStatus, MANUAL_DOC_METHODS,
+  orderWithLead, cardcomStatus, MANUAL_DOC_METHODS, refundCardPayment, isCardPayment,
   createManualDocument as cardcomManualDocument, createProformaDocument as cardcomProformaDocument,
 } from './cardcom.js';
 import { sumitConfigured, sumitMode, sumitInvoiceReceipt, sumitProforma, sumitCancel, SUMIT_DOC_METHODS } from './sumit.js';
@@ -266,38 +266,52 @@ export function cancelBlocker(p, provider, modeNow = sumitMode()) {
 }
 
 // Cancel the invoice of one payment: Sumit issues the credit document, and the payment
-// leaves the order (soft-deleted — the order's balance grows back; a refund of the
-// money itself is a separate act). One at a time per order; claimed before Sumit is
-// called, because Sumit would issue a second credit for a second request.
-// Returns { doc_number, doc_url }.
-export async function cancelPaymentInvoice(paymentId, { reason = null, actor = null } = {}) {
+// leaves the order (soft-deleted — the order's balance grows back). One at a time per
+// order; claimed before Sumit is called, because Sumit would issue a second credit for
+// a second request.
+// The money: for a card payment taken through Cardcom the caller must say what happens
+// to it — `refund` 'card' returns the whole charge to the card (cardcom.js
+// refundCardPayment) BEFORE the credit document is asked for, 'none' leaves the money
+// alone (returned another way, or not at all). A refund that went through is never
+// repeated: a later retry of a credit that failed skips it.
+// Returns { doc_number, doc_url, refunded, refund_tx_id }.
+export async function cancelPaymentInvoice(paymentId, { reason = null, actor = null, refund = null } = {}) {
   const id = Number(paymentId);
   const [own] = await query('SELECT order_id FROM crm_payments WHERE id = ?', [id]);
   if (!own) throw errors.notFound();
   const r = await withNamedLock(invoiceOrderLock(own.order_id), 0, async () => {
-    const [p] = await query("SELECT id, order_id, doc_number, doc_provider, doc_ext_id, doc_mode, credit_state, deleted_at, DATE_FORMAT(DATE_SUB(credit_at, INTERVAL 1 DAY), '%Y-%m-%d') AS credit_since FROM crm_payments WHERE id = ?", [id]);
+    const [p] = await query("SELECT id, order_id, method, cardcom_tx_id, refund_state, refund_tx_id, doc_number, doc_provider, doc_ext_id, doc_mode, credit_state, deleted_at, DATE_FORMAT(DATE_SUB(credit_at, INTERVAL 1 DAY), '%Y-%m-%d') AS credit_since FROM crm_payments WHERE id = ?", [id]);
     const why = cancelBlocker(p, invoiceProvider());
     if (why) throw errors.validation(why);
     if (p.deleted_at && p.credit_state !== 'issuing') throw errors.validation('התשלום הזה נמחק');
     const stuck = p.credit_state === 'issuing';
+    // The money first: if Cardcom refuses, nothing was cancelled.
+    let refunded = p.refund_state === 'done';
+    let refundTx = p.refund_tx_id || null;
+    if (isCardPayment(p) && !refunded) {
+      if (refund !== 'card' && refund !== 'none') throw errors.validation('בחרו מה קורה עם הכסף: החזר לכרטיס או ללא החזר לכרטיס');
+      if (refund === 'card') { refundTx = (await refundCardPayment(id, { actor })).refund_tx_id; refunded = true; }
+    }
+    // From here on the money may already be back on the card: say so with any failure.
+    const withRefundNote = (e) => { if (refunded && e instanceof ApiError) e.message = `${e.message} · שימו לב: הכסף כבר הוחזר לכרטיס — יש להשלים את ביטול החשבונית.`; return e; };
     if (!stuck) {
       // credit_at = when the cancel was first attempted (a retry looks for the credit from that day on)
       const claim = await query("UPDATE crm_payments SET credit_state = 'issuing', credit_at = UTC_TIMESTAMP() WHERE id = ? AND credit_state IS NULL", [id]);
-      if (!claim.affectedRows) throw errors.validation('ביטול החשבונית כבר מתבצע');
+      if (!claim.affectedRows) throw withRefundNote(errors.validation('ביטול החשבונית כבר מתבצע'));
     }
     let doc;
     try {
       doc = await sumitCancel({ extId: p.doc_ext_id, ref: docRef(p.order_id, p.id), recover: stuck, reason, since: stuck ? p.credit_since : null });
     } catch (e) {
-      if (e instanceof ApiError) { if (releasable(e, stuck)) await query("UPDATE crm_payments SET credit_state = NULL, credit_at = NULL WHERE id = ? AND credit_state = 'issuing'", [id]).catch(() => {}); throw e; }
+      if (e instanceof ApiError) { if (releasable(e, stuck)) await query("UPDATE crm_payments SET credit_state = NULL, credit_at = NULL WHERE id = ? AND credit_state = 'issuing'", [id]).catch(() => {}); throw withRefundNote(e); }
       console.error(`[sumit] cancel of invoice ${p.doc_number} (payment ${id}) — outcome unknown: ${e.message}`);
-      throw new ApiError(502, 'CARDCOM_UNKNOWN', 'סאמיט לא ענתה ולא ידוע אם חשבונית הזיכוי הופקה. לחצו שוב על ״בטל חשבונית״ — המערכת תבדוק בסאמיט לפני שתנסה שוב.');
+      throw withRefundNote(new ApiError(502, 'CARDCOM_UNKNOWN', 'סאמיט לא ענתה ולא ידוע אם חשבונית הזיכוי הופקה. לחצו שוב על ״בטל חשבונית״ — המערכת תבדוק בסאמיט לפני שתנסה שוב.'));
     }
     await query(
       `UPDATE crm_payments SET credit_state = 'done', credit_doc_number = ?, credit_doc_url = ?, credit_doc_ext_id = ?, credit_at = UTC_TIMESTAMP(),
               credit_reason = ?, credit_by = ?, deleted_at = COALESCE(deleted_at, UTC_TIMESTAMP()) WHERE id = ?`,
       [doc.doc_number, doc.doc_url, doc.ext_id, String(reason || '').trim().slice(0, 255) || null, actor, id]);
-    return { doc_number: doc.doc_number, doc_url: doc.doc_url, invoice_number: p.doc_number, mode: doc.mode };
+    return { doc_number: doc.doc_number, doc_url: doc.doc_url, invoice_number: p.doc_number, mode: doc.mode, refunded, refund_tx_id: refundTx };
   });
   if (!r.locked) throw errors.validation('פעולה אחרת על החשבוניות של ההזמנה הזאת מתבצעת כרגע — נסו שוב בעוד רגע');
   return r.value;

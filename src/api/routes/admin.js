@@ -2006,7 +2006,7 @@ adminRouter.get('/crm/leads/:id', async (req, res, next) => {
     // Payments whose invoice was cancelled (a credit document was issued): no longer
     // part of what was paid, shown on the order as history.
     const credited = orders.length
-      ? await query(`SELECT id, order_id, amount, method, paid_on, doc_number, credit_doc_number, credit_doc_url, credit_at, credit_reason FROM crm_payments WHERE order_id IN (${orders.map(() => '?').join(',')}) AND credit_state = 'done' ORDER BY credit_at, id`, orders.map((o) => o.id))
+      ? await query(`SELECT id, order_id, amount, method, paid_on, doc_number, credit_doc_number, credit_doc_url, credit_at, credit_reason, refund_state FROM crm_payments WHERE order_id IN (${orders.map(() => '?').join(',')}) AND credit_state = 'done' ORDER BY credit_at, id`, orders.map((o) => o.id))
       : [];
     res.json({ ...lead, orders: orders.map((o) => ({ ...o, payments: payments.filter((p) => p.order_id === o.id), credited: credited.filter((p) => p.order_id === o.id) })), quotes: await listQuotes(lead.id) });
   } catch (e) { next(e); }
@@ -2319,14 +2319,17 @@ adminRouter.post('/crm/payments/:id/invoice', requireWrite, async (req, res, nex
 });
 
 // Cancel a payment's invoice: Sumit issues the credit document (חשבונית זיכוי) and the
-// payment leaves the order. Only for an invoice Sumit issued.
+// payment leaves the order. Only for an invoice Sumit issued. For a card payment the
+// body says what happens to the money: refund 'card' (Cardcom returns it to the card)
+// or 'none'.
 adminRouter.post('/crm/payments/:id/cancel-invoice', requireWrite, async (req, res, next) => {
   try {
-    const out = await cancelPaymentInvoice(req.params.id, { reason: req.body?.reason, actor: adminActor(req) });
-    audit(req, 'crm_payment_cancel_invoice', 'crm_payment', Number(req.params.id), { after: { invoice: out.invoice_number, credit: out.doc_number, mode: out.mode, reason: String(req.body?.reason || '').slice(0, 255) || null } });
+    const refund = ['card', 'none'].includes(req.body?.refund) ? req.body.refund : null;
+    const out = await cancelPaymentInvoice(req.params.id, { reason: req.body?.reason, actor: adminActor(req), refund });
+    audit(req, 'crm_payment_cancel_invoice', 'crm_payment', Number(req.params.id), { after: { invoice: out.invoice_number, credit: out.doc_number, mode: out.mode, refund_choice: refund, refunded: out.refunded, refund_tx: out.refund_tx_id, reason: String(req.body?.reason || '').slice(0, 255) || null } });
     res.json(out);
   } catch (e) {
-    if (e?.code === 'CARDCOM_UNKNOWN') audit(req, 'crm_payment_cancel_invoice', 'crm_payment', Number(req.params.id), { after: { outcome: 'unknown' } });
+    if (e?.code === 'CARDCOM_UNKNOWN') audit(req, 'crm_payment_cancel_invoice', 'crm_payment', Number(req.params.id), { after: { outcome: 'unknown', refund_choice: req.body?.refund || null } });
     next(e);
   }
 });
