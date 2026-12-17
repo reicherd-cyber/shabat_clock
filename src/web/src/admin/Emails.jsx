@@ -136,7 +136,7 @@ function RichTextEditor({ value, onChange, onError }) {
         )}
       </div>
       <div ref={ref} contentEditable dir="rtl" onInput={emit} onClick={onEditorClick} suppressContentEditableWarning
-        className="min-h-48 max-h-96 overflow-y-auto px-3 py-2 text-sm leading-relaxed focus:outline-none [&_img]:max-w-full [&_img]:cursor-pointer [&_h3]:text-lg [&_h3]:font-bold [&_h3]:my-1 [&_ul]:list-disc [&_ul]:pr-5 [&_ol]:list-decimal [&_ol]:pr-5 [&_a]:text-accent [&_a]:underline" />
+        className="min-h-48 px-3 py-2 text-sm leading-relaxed focus:outline-none [&_img]:max-w-full [&_img]:cursor-pointer [&_h3]:text-lg [&_h3]:font-bold [&_h3]:my-1 [&_ul]:list-disc [&_ul]:pr-5 [&_ol]:list-decimal [&_ol]:pr-5 [&_a]:text-accent [&_a]:underline" />
       {imgSel && <p className="px-3 py-1 text-xs text-muted border-t border-line bg-surface2/30">תמונה נבחרה — בחרו גודל למעלה, או לחצו במקום אחר לביטול הבחירה.</p>}
     </div>
   );

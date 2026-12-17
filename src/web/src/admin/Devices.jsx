@@ -342,7 +342,7 @@ export default function Devices() {
         </div>
         )}
       </div>
-      <div className="flex gap-1 border-b border-line overflow-x-auto" role="tablist">
+      <div className="flex gap-1 border-b border-line overflow-x-auto overflow-y-hidden" role="tablist">
         {[
           { key: 'devices', to: '/admin/devices', label: 'מכשירים', count: devices.filter((d) => d.device_type !== 'demo' && d.is_enabled).length },
           { key: 'demo', to: '/admin/devices/demo', label: 'מכשירי הדגמה', count: demoDevices.length },
@@ -875,7 +875,7 @@ export default function Devices() {
                   {shelly.copied === 'ps' ? 'הועתק ✓' : 'העתק'}
                 </Button>
               </div>
-              <pre dir="ltr" className="text-[11px] bg-surface2 border border-line rounded-xl p-2 max-h-40 overflow-auto whitespace-pre">{shelly.prep.script_ps}</pre>
+              <pre dir="ltr" className="text-[11px] bg-surface2 border border-line rounded-xl p-2 overflow-x-auto overflow-y-hidden whitespace-pre">{shelly.prep.script_ps}</pre>
               <details>
                 <summary className="text-sm text-muted cursor-pointer">המחשב שם הוא Mac או Linux? סקריפט Terminal ›</summary>
                 <div className="flex items-center gap-2 mt-2">
@@ -884,7 +884,7 @@ export default function Devices() {
                     {shelly.copied === 'sh' ? 'הועתק ✓' : 'העתק'}
                   </Button>
                 </div>
-                <pre dir="ltr" className="text-[11px] bg-surface2 border border-line rounded-xl p-2 max-h-40 overflow-auto whitespace-pre mt-2">{shelly.prep.script_sh}</pre>
+                <pre dir="ltr" className="text-[11px] bg-surface2 border border-line rounded-xl p-2 overflow-x-auto overflow-y-hidden whitespace-pre mt-2">{shelly.prep.script_sh}</pre>
               </details>
             </div>
             <p className="text-muted text-xs">
@@ -1074,7 +1074,7 @@ export default function Devices() {
               </p>
             )}
             {!replaceForm.loading && replaceForm.stock?.length > 0 && (
-              <div className="border border-line rounded-xl p-2 space-y-1 max-h-64 overflow-auto">
+              <div className="border border-line rounded-xl p-2 space-y-1 overflow-x-auto overflow-y-hidden">
                 {replaceForm.stock.map((s) => {
                   const info = shellyModelInfo(s.model);
                   const selected = replaceForm.mac === s.mac;
@@ -1342,7 +1342,7 @@ function UnitHistory({ units, currentUid }) {
                       {u.event_count} אירועים{u.error_count ? ` · ${u.error_count} תקלות` : ''}
                       {u.event_count > u.events.length ? ` (מוצגים ${u.events.length} האחרונים)` : ''}
                     </p>
-                    <ul className="text-xs space-y-1 max-h-48 overflow-y-auto pe-1">
+                    <ul className="text-xs space-y-1">
                       {u.events.slice().reverse().map((e, j) => {
                         const meta = HIST_EVENT[e.event] || { label: e.event, isErr: false };
                         return (
@@ -1390,7 +1390,7 @@ function ConnectivityTimeline({ timeline }) {
         <p className="text-xs text-muted">לא נרשמו ניתוקים או התחברויות למכשיר הזה.</p>
       )}
       {timeline?.events?.length > 0 && (
-        <ul className="text-xs space-y-1.5 max-h-72 overflow-y-auto pe-1">
+        <ul className="text-xs space-y-1.5">
           {timeline.events.map((e, i) => {
             const down = e.event === 'offline';
             return (

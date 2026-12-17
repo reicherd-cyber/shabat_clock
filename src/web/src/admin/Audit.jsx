@@ -333,7 +333,7 @@ function Details({ r, changes }) {
         <span>{new Date(r.created_at).toLocaleString('he-IL')}</span>
         {r.diff && <button type="button" className="underline cursor-pointer" onClick={() => setRaw(!raw)}>{raw ? 'הסתר JSON' : 'הצג JSON'}</button>}
       </div>
-      {raw && <pre dir="ltr" className="mt-2 text-xs bg-surface border border-line rounded-md p-2 overflow-x-auto">{JSON.stringify(r.diff, null, 2)}</pre>}
+      {raw && <pre dir="ltr" className="mt-2 text-xs bg-surface border border-line rounded-md p-2 overflow-x-auto overflow-y-hidden">{JSON.stringify(r.diff, null, 2)}</pre>}
     </div>
   );
 }

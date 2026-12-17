@@ -734,7 +734,7 @@ export function Recordings() {
             <Phone size={13} />לחיצה על קטע משמיעה אותו; <Pencil size={11} className="inline" /> פותח עריכה.
             <Volume2 size={11} className="inline" /> = מושמע כהקראת טקסט, <Ban size={11} className="inline" /> = לא בשימוש.
           </p>
-          <Card className="p-4 overflow-x-auto">
+          <Card className="p-4 overflow-x-auto overflow-y-hidden">
             <FlowNode node={FLOWS[flowTab]} />
           </Card>
           {flowTab === 'unknown' && (
@@ -1003,7 +1003,7 @@ export function Recordings() {
       <Modal open={confirmPublishAll} onClose={() => setConfirmPublishAll(false)} title="לפרסם את כל גרסאות הדמו לפרודקשן?">
         <div className="space-y-3">
           <p>{data.rows.filter((r) => r.dev).length} קטעים עם גרסת דמו — הקלטה, טקסט או שניהם — יעלו לקו החי (פרודקשן) ויחליפו את הנוכחי תוך כחצי דקה:</p>
-          <ul className="text-sm space-y-1 max-h-48 overflow-y-auto border border-line rounded-xl p-3">
+          <ul className="text-sm space-y-1 border border-line rounded-xl p-3">
             {data.rows.filter((r) => r.dev).map((r) => (
               <li key={r.key} className="flex items-center justify-between gap-2">
                 <span>{KEY_HE[r.key] || r.key}</span>
@@ -1043,7 +1043,7 @@ export function Recordings() {
       <Modal open={confirmAll} onClose={() => { setConfirmAll(false); setArmDismissAll(false); }} title={devScope ? 'לשמור את כל הטיוטות לדמו?' : 'להעלות את כל הטיוטות לימות?'}>
         <div className="space-y-3">
           <p>{data.rows.filter((r) => r.pending).length} טיוטות ממתינות {devScope ? 'יישמעו בקו הדמו (הפרודקשן לא יושפע)' : 'יחליפו את המענה החי בימות'} תוך כחצי דקה:</p>
-          <ul className="text-sm space-y-1 max-h-48 overflow-y-auto border border-line rounded-xl p-3">
+          <ul className="text-sm space-y-1 border border-line rounded-xl p-3">
             {data.rows.filter((r) => r.pending).map((r) => (
               <li key={r.key} className="flex items-center justify-between gap-2">
                 <span>{KEY_HE[r.key] || r.key}</span>

@@ -229,7 +229,7 @@ export default function VoiceCosts() {
         </div>
       )}
 
-      <Card flush className="overflow-x-auto">
+      <Card flush className="overflow-x-auto overflow-y-hidden">
         <table className="w-full text-sm">
           <thead>
             <tr className="text-right text-muted">
