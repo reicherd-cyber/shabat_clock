@@ -52,6 +52,11 @@ body {
   color: rgba(255, 255, 255, .82);
 }
 .admin-sidebar ::selection { background: rgba(255, 255, 255, .22); }
+/* Admin panel only: the page's own scrollbar (window edge) is not shown — the owner
+   chose this on 2026-12-17; the content still scrolls with the wheel, the keyboard
+   and touch. The side menu keeps its scrollbar. The customer panel is not affected. */
+html:has(.admin-shell) { scrollbar-width: none; }
+html:has(.admin-shell)::-webkit-scrollbar { display: none; }
 /* Dark-nav brand: render the navy/azure PNG wordmark as a clean white silhouette. */
 .brand-dark img, .brand-dark svg { filter: brightness(0) invert(1); opacity: .96; }
 
