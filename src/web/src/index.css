@@ -52,6 +52,11 @@ body {
   color: rgba(255, 255, 255, .82);
 }
 .admin-sidebar ::selection { background: rgba(255, 255, 255, .22); }
+/* The side menu is taller than a small screen, so it still moves with the wheel /
+   a finger — but shows no scrollbar (owner's rule, 2026-12-17: no up-down scrollers
+   on screen besides the page's own). */
+.admin-sidebar { scrollbar-width: none; }
+.admin-sidebar::-webkit-scrollbar { display: none; }
 /* Dark-nav brand: render the navy/azure PNG wordmark as a clean white silhouette. */
 .brand-dark img, .brand-dark svg { filter: brightness(0) invert(1); opacity: .96; }
 
