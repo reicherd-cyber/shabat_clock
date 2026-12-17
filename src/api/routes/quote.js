@@ -21,7 +21,7 @@ async function letterhead() {
   return {
     business: {
       name: await s('business.name', 'סמארט קונטרול D&S בע"מ'),
-      address: await s('business.address', 'סיני 54'),
+      address: await s('business.address', 'שומרי אמונים 10, ירושלים'),
       phone: await s('business.phone', '04-3131481'),
       tax_id: await s('business.tax_id', '517415204'),
     },
