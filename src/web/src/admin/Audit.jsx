@@ -61,7 +61,7 @@ const enc = (s) => encodeURIComponent(s || '');
 const ACTIONS = {
   create: 'יצירת {e}', update: 'עדכון {e}', delete: 'מחיקת {e}', restore: 'שחזור {e}',
   verify: 'אימות {e}', transfer: 'העברת {e} ללקוח אחר', return_to_stock: 'החזרת {e} למלאי', replace_hardware: 'החלפת חומרה של {e}', mark_reusable: 'סימון {e} כתקין (חזרה למלאי)', provision: 'הקמת {e}', revoke: 'ביטול {e}',
-  rotate_secret: 'החלפת סוד ההתחברות של {e}', pin_reset: 'איפוס קוד ל{e}', impersonate: 'כניסה בשם {e}',
+  rotate_secret: 'החלפת סוד ההתחברות של {e}', pin_reset: 'איפוס קוד ל{e}', impersonate: 'כניסה בשם {e}', impersonate_move: 'מעבר בהתחזות לחשבון {e}',
   signup: 'הרשמה עצמית של {e}', command: 'פקודה ל{e}', plan_toggle: 'הפעלה/השבתה של תוכנית', plan_delete: 'מחיקת תוכנית',
   register_shelly: 'רישום Shelly', onboard_shelly: 'קליטת Shelly', onboard_shelly_remote: 'קליטת Shelly מרחוק (מתקין)',
   prep_shelly: 'הכנת Shelly להתקנה', universal_installer: 'הפקת {e}',

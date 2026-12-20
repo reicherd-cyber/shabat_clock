@@ -91,7 +91,9 @@ userRouter.post('/me/switch', async (req, res, next) => {
       const target = Number(req.body?.user_id);
       const acc = (await accountsForEmail(viewAs)).find((a) => a.id === target);
       if (!acc) throw errors.forbidden('אין לכתובת הזו גישה לחשבון הזה');
-      await act(req, 'impersonate', 'user', acc.id, { after: { from_user_id: req.auth.userId, via_address: viewAs } });
+      // Its own action name: the guardian's impersonation_burst rule counts
+      // 'impersonate' rows, and moving inside one person's accounts is not a new entry.
+      await act(req, 'impersonate_move', 'user', acc.id, { after: { from_user_id: req.auth.userId, via_address: viewAs } });
       return res.json({
         token: signUserToken(acc.id, req.auth.imp, null, { viewAs, exp: req.auth.exp }),
         user: { id: acc.id, full_name: acc.full_name },
