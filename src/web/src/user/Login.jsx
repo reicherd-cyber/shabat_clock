@@ -63,7 +63,7 @@ export default function Login() {
       <div className="relative w-full max-w-sm flex flex-col items-center text-center">
         {/* White זימנא lockup on the teal gradient */}
         <div className="brand-dark mb-7">
-          <Wordmark size={72} />
+          <Wordmark size={72} animate />
         </div>
 
         {onGradient ? (

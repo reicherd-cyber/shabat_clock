@@ -420,7 +420,6 @@ function AdminLayout() {
   const brand = (
     <div className="brand-dark text-white font-bold text-[19px] flex items-center gap-2 cursor-pointer select-none"
       onClick={() => { setMenuOpen(false); nav('/admin'); }} role="button" title="לדף הבית">
-      <span className="shrink-0"><Logo size={30} /></span>
       <span className="flex items-center gap-1.5">ניהול · <Wordmark size={30} /></span>
     </div>
   );

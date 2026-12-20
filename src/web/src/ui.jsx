@@ -188,18 +188,19 @@ export const Badge = ({ ok, children }) => (
 
 export const CodeChip = ({ children }) => <span className="code-chip">{children}</span>;
 
-// The זימנא brand mark (2026-11): a clock arc with time-dots spiralling inward.
-// Inline SVG so it inherits the current text color — accent teal on light, white on
-// the dark nav and the login gradient — and stays crisp at every size (incl. the
-// favicon and the calendar switch knob).
+// The זימנא brand mark as it stands in the lockup: the clock arc with its five
+// time-dots, all filled (since 2026-12-20; the earlier arc with dots spiralling
+// inward is gone everywhere). Same numbers as scripts/gen-icons.mjs, which draws the
+// favicon and the app icons from them. Inline SVG so it inherits the current text
+// color — white on the dark nav, the channel color on the calendar switch knob.
 export const Logo = ({ size = 20 }) => (
   <svg width={size} height={size} viewBox="0 0 64 64" fill="none" aria-hidden="true"
     style={{ display: 'inline-block', verticalAlign: 'middle' }}>
-    <path d="M40.2 54.6 A24 24 0 1 1 50.4 16.6" fill="none" stroke="currentColor" strokeWidth="5.5" strokeLinecap="round" />
+    <path d="M6.58 21.78 A28 28 0 0 1 52.43 53.92" fill="none" stroke="currentColor" strokeWidth="4" />
     <g fill="currentColor">
-      <circle cx="46" cy="21" r="2.6" /><circle cx="40" cy="25" r="2.2" />
-      <circle cx="35" cy="29.5" r="1.8" /><circle cx="31" cy="34.5" r="1.5" />
-      <circle cx="28" cy="40" r="1.2" /><circle cx="26" cy="45" r="0.95" />
+      <circle cx="20.48" cy="25.03" r="2.7" /><circle cx="29.76" cy="23.44" r="2.7" />
+      <circle cx="38.47" cy="27.04" r="2.7" /><circle cx="43.92" cy="34.7" r="2.7" />
+      <circle cx="44.46" cy="44.08" r="2.7" />
     </g>
   </svg>
 );
@@ -210,15 +211,17 @@ export const Logo = ({ size = 20 }) => (
 // The time-dots are lifted out of the artwork (scripts/split-logo-dots.mjs measured
 // them in lockup.png) and redrawn as SVG circles on top of lockup-nodots.png, so they
 // can fill in one after another, clockwise, on a loop — as in the brand's login film.
+// That loop runs only where `animate` is passed: the login screens. Everywhere after
+// login the dots stand still, all filled (owner's request 2026-12-20).
 const LOGO_DOTS = [[2468.7, 315.3], [2655.4, 283.4], [2830.6, 355.8], [2940.4, 510.1], [2951.2, 699.3]];
-export const Wordmark = ({ size = 40, tagline = false }) => (tagline ? (
+export const Wordmark = ({ size = 40, tagline = false, animate = false }) => (tagline ? (
   <img src="/brand/lockup-full.png" alt="זימנא" draggable={false} style={{ height: size, width: 'auto' }} />
 ) : (
   <span className="relative inline-block align-middle" style={{ height: size }}>
     <img src="/brand/lockup-nodots.png" alt="זימנא" draggable={false} style={{ height: size, width: 'auto', display: 'block' }} />
     <svg className="absolute inset-0 w-full h-full" viewBox="0 0 3226 1226" aria-hidden="true">
       {LOGO_DOTS.map(([cx, cy], i) => (
-        <circle key={i} className="logo-dot" cx={cx} cy={cy} r="25.5" fill="#2F4D56" />
+        <circle key={i} className={animate ? 'logo-dot' : undefined} cx={cx} cy={cy} r="25.5" fill="#2F4D56" />
       ))}
     </svg>
   </span>

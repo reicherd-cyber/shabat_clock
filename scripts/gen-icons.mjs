@@ -1,7 +1,8 @@
 // Generates the app's favicon/PWA icon set — pure JS rasterizer (pngjs only, no
 // native image libs) so it runs anywhere without a build toolchain. Draws the זימנא
-// brand mark: a white clock-arc with time-dots spiralling inward, on the brand-teal
-// rounded square. Mirrors the inline SVG in the Logo component (src/web/src/ui.jsx).
+// brand mark as it stands in the lockup: a white clock-arc with its five time-dots,
+// all filled, on the brand-teal rounded square — and favicon.svg, the same mark in
+// teal. Mirrors the inline SVG in the Logo component (src/web/src/ui.jsx).
 // Run: node scripts/gen-icons.mjs   (writes into src/web/public/)
 import { PNG } from 'pngjs';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -21,38 +22,39 @@ function roundedRectMask(x, y, w, h, r) {
   return (dx * dx + dy * dy) <= r * r || (x >= r && x <= w - r) || (y >= r && y <= h - r);
 }
 
-// Glyph geometry normalized to the Logo component's 64-viewBox as fractions of the
-// icon size. `scale` shrinks toward the glyph center (maskable safe zone).
-const GLYPH_CENTER = [0.5, 0.5];
-const norm = (px, py, size, scale) => [
-  GLYPH_CENTER[0] + (px / size - GLYPH_CENTER[0]) / scale,
-  GLYPH_CENTER[1] + (py / size - GLYPH_CENTER[1]) / scale,
-];
+// The mark, measured in the designer's lockup (brand/lockup.png, 3226x1226): a
+// clock arc of radius R around C, drawn from -144.6deg clockwise over the top to
+// 34.65deg, flat ends, and five time-dots inside it. Units: 64-box, same numbers as
+// the Logo component (src/web/src/ui.jsx). The artwork's line is hair-thin (27 of
+// 1050 wide), so the icon keeps the geometry but carries a heavier line and dots —
+// otherwise nothing survives at 16 px.
+export const MARK = (() => {
+  const C = [29.4, 38], R = 28, STROKE = 4, DOT_R = 2.7, A0 = -144.6, A1 = 34.65;
+  const at = (ratio, deg) => [C[0] + R * ratio * Math.cos(deg * Math.PI / 180), C[1] + R * ratio * Math.sin(deg * Math.PI / 180)];
+  const dots = [[0.5622, -124.5], [0.5203, -88.6], [0.5082, -50.4], [0.5318, -12.8], [0.5801, 22.0]].map(([q, d]) => at(q, d));
+  return { C, R, STROKE, DOT_R, A0, A1, start: at(1, A0), end: at(1, A1), dots };
+})();
+const f2 = (n) => Number(n.toFixed(2));
+export const markSvg = (color) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <path d="M${f2(MARK.start[0])} ${f2(MARK.start[1])} A${MARK.R} ${MARK.R} 0 0 1 ${f2(MARK.end[0])} ${f2(MARK.end[1])}" fill="none" stroke="${color}" stroke-width="${MARK.STROKE}"/>
+  <g fill="${color}">
+${MARK.dots.map(([x, y]) => `    <circle cx="${f2(x)}" cy="${f2(y)}" r="${MARK.DOT_R}"/>`).join('\n')}
+  </g>
+</svg>
+`;
 
-// Clock arc: an annulus around center with a gap on the right side (−40°…70°),
-// plus round caps at the two open ends — same shape as the SVG mark.
-const R_OUT = 0.418, R_IN = 0.332, CAP = 0.043;
-const CAPS = [[0.787, 0.259], [0.628, 0.852]]; // ends at θ=−40° and θ=70°, r≈0.375
-function arcMask(px, py, size, scale) {
-  const [x, y] = norm(px, py, size, scale);
-  const dx = x - 0.5, dy = y - 0.5;
+// Pixel → 64-box coordinates; `scale` shrinks the glyph toward the icon centre
+// (maskable safe zone).
+const toBox = (px, py, size, scale) => [32 + (px / size * 64 - 32) / scale, 32 + (py / size * 64 - 32) / scale];
+function markMask(px, py, size, scale) {
+  const [x, y] = toBox(px, py, size, scale);
+  const dx = x - MARK.C[0], dy = y - MARK.C[1];
   const d = Math.sqrt(dx * dx + dy * dy);
-  if (d >= R_IN && d <= R_OUT) {
+  if (Math.abs(d - MARK.R) <= MARK.STROKE / 2) {
     const ang = (Math.atan2(dy, dx) * 180) / Math.PI;
-    if (!(ang > -40 && ang < 70)) return true;
+    if (ang >= MARK.A0 && ang <= MARK.A1) return true;
   }
-  for (const [cx, cy] of CAPS) if ((x - cx) ** 2 + (y - cy) ** 2 <= CAP * CAP) return true;
-  return false;
-}
-
-// Time-dots spiralling inward from the arc's upper end toward the centre.
-const DOTS = [
-  [0.719, 0.328, 0.041], [0.625, 0.391, 0.034], [0.547, 0.461, 0.028],
-  [0.484, 0.539, 0.023], [0.438, 0.625, 0.019], [0.406, 0.703, 0.015],
-];
-function dotsMask(px, py, size, scale) {
-  const [x, y] = norm(px, py, size, scale);
-  for (const [cx, cy, r] of DOTS) if ((x - cx) ** 2 + (y - cy) ** 2 <= r * r) return true;
+  for (const [cx, cy] of MARK.dots) if ((x - cx) ** 2 + (y - cy) ** 2 <= MARK.DOT_R ** 2) return true;
   return false;
 }
 
@@ -70,7 +72,7 @@ function renderIcon(size, { maskable = false } = {}) {
           const px = x + (sx + 0.5) / SS;
           const py = y + (sy + 0.5) / SS;
           if (roundedRectMask(px, py, size, size, r)) bgHits++;
-          if (arcMask(px, py, size, glyphScale) || dotsMask(px, py, size, glyphScale)) markHits++;
+          if (markMask(px, py, size, glyphScale)) markHits++;
         }
       }
       const total = SS * SS;
@@ -102,4 +104,6 @@ for (const { name, size, maskable } of sizes) {
   writeFileSync(path.join(OUT_DIR, name), PNG.sync.write(renderIcon(size, { maskable })));
   console.log(`wrote ${name} (${size}x${size}${maskable ? ', maskable' : ''})`);
 }
+writeFileSync(path.join(OUT_DIR, 'favicon.svg'), markSvg('#2E4D56'));
+console.log('wrote favicon.svg');
 console.log(`\nIcons written to ${OUT_DIR}`);
