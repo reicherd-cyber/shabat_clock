@@ -51,10 +51,18 @@ export function invalidateSession(kind, id) {
 // impersonation: {sub:user_id, role:'user', imp:admin_id} 1h.
 // `em` = the identity (email address) behind the session: it decides which
 // other accounts the session may switch into (shared accounts, /me/switch).
-export function signUserToken(userId, impAdminId = null, email = null) {
+// 'vem' (impersonation only) = the address the admin is looking THROUGH: the
+// primary address of the account they entered. It fills the header's account
+// box with what that person sees and lets the admin move between those
+// accounts — always as an impersonation. It is never an identity: it grants no
+// ownership and no read-only level (those read 'em' alone). 'exp' carries an
+// impersonation's original end over such a move, so moving never prolongs it.
+export function signUserToken(userId, impAdminId = null, email = null, { viewAs = null, exp = null } = {}) {
   const payload = { sub: String(userId), role: 'user' };
   if (impAdminId) payload.imp = String(impAdminId);
   if (email) payload.em = String(email);
+  if (impAdminId && viewAs) payload.vem = String(viewAs);
+  if (impAdminId && exp) { payload.exp = Number(exp); return jwt.sign(payload, env.jwtSecret); }
   return jwt.sign(payload, env.jwtSecret, { expiresIn: impAdminId ? '1h' : '30d' });
 }
 
@@ -102,7 +110,10 @@ export async function requireUser(req, res, next) {
       if (!(await subjectAlive('admin', Number(t.imp), 'superadmin'))) throw new ApiError(401, 'SESSION_EXPIRED', 'ההתחזות הסתיימה — המנהל אינו פעיל');
       await assertAdminSessionLive(t);
     }
-    auth = { userId: Number(t.sub), role: 'user', imp: t.imp ? Number(t.imp) : null, email: t.em || null };
+    auth = {
+      userId: Number(t.sub), role: 'user', imp: t.imp ? Number(t.imp) : null, email: t.em || null,
+      viewAs: t.imp ? t.vem || null : null, exp: t.exp || null,
+    };
   } catch (e) {
     return next(e);
   }

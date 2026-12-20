@@ -52,14 +52,18 @@ userRouter.get('/me', async (req, res, next) => {
     // Shared accounts: every account the session's identity (address) may
     // enter — its own first, then the ones that invited it. Drives the header
     // select box; a lone entry hides it.
+    // An impersonating admin gets the list of the address they look through
+    // (the primary of the account they entered from the admin panel), so they
+    // see the box its owner sees; view_as_email names that address.
     const identity = await sessionIdentity(req);
-    const accounts = await accountsForEmail(identity);
+    const viewAs = req.auth.imp ? req.auth.viewAs || null : null;
+    const accounts = await accountsForEmail(req.auth.imp ? viewAs : identity);
     // menu_web: the service chat on /help is open to every customer (2026-10-29,
     // after two days superadmin-only); the key stays so older panels keep working.
     // owner: may this session manage the account's access (invite/remove/level)?
     // The settings page shows those controls only when it is true.
     const owner = await isOwnerSession({ userId: req.auth.userId, identity: req.auth.email || null, imp: req.auth.imp });
-    res.json({ user, phones, emails, demo, accounts, identity_email: identity, menu_web: true, owner });
+    res.json({ user, phones, emails, demo, accounts, identity_email: identity, view_as_email: viewAs, menu_web: true, owner });
   } catch (e) { next(e); }
 });
 
@@ -75,11 +79,24 @@ async function sessionIdentity(req) {
 
 
 // Switch the session into another account the identity may enter: a fresh
-// token for that account, same identity. Not under impersonation (an admin
-// enters accounts through the admin panel, with its own audit trail).
+// token for that account, same identity.
+// An impersonating admin moves between the accounts of the address they look
+// through, and stays an impersonation all the way: the new token keeps 'imp',
+// the looked-through address and the original expiry, and the move is logged
+// as the ADMIN entering the target account — never as the customer switching.
 userRouter.post('/me/switch', async (req, res, next) => {
   try {
-    if (req.auth.imp) throw errors.forbidden('לא ניתן להחליף חשבון במצב התחזות');
+    if (req.auth.imp) {
+      const viewAs = req.auth.viewAs || null;
+      const target = Number(req.body?.user_id);
+      const acc = (await accountsForEmail(viewAs)).find((a) => a.id === target);
+      if (!acc) throw errors.forbidden('אין לכתובת הזו גישה לחשבון הזה');
+      await act(req, 'impersonate', 'user', acc.id, { after: { from_user_id: req.auth.userId, via_address: viewAs } });
+      return res.json({
+        token: signUserToken(acc.id, req.auth.imp, null, { viewAs, exp: req.auth.exp }),
+        user: { id: acc.id, full_name: acc.full_name },
+      });
+    }
     const identity = await sessionIdentity(req);
     const target = Number(req.body?.user_id);
     const accounts = await accountsForEmail(identity);

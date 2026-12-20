@@ -93,6 +93,9 @@ async function guardedCall(method, path, body) {
 export const api = {
   get: (p) => call('GET', p, undefined, tokens.user, 'user'),
   post: (p, b) => guardedCall('POST', p, b),
+  // For a caller that has just shown its OWN confirm dialog for this exact
+  // action (the account move under impersonation) — skips the generic guard.
+  postConfirmed: (p, b) => call('POST', p, b, tokens.user, 'user'),
   put: (p, b) => guardedCall('PUT', p, b),
   patch: (p, b) => guardedCall('PATCH', p, b),
   del: (p) => guardedCall('DELETE', p),

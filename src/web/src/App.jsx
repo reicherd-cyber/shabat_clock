@@ -102,16 +102,21 @@ function UserLayout() {
     if (tokens.user) api.get('/me').then((r) => {
       setName(r.user.full_name); setDemo(Boolean(r.demo)); setAccounts(r.accounts || []); setMe(Number(r.user.id));
       setReadOnly(Boolean(r.read_only));
-      setIdentity(r.identity_email || null);
+      setIdentity(r.identity_email || r.view_as_email || null);
     }).catch(() => {});
   }, []);
   const [switching, setSwitching] = useState(false);
   const [switchErr, setSwitchErr] = useState(null);
-  const switchAccount = async (userId) => {
+  // An impersonating admin sees the box of the account's owner; moving through
+  // it enters the other account as the admin, after its own confirm dialog.
+  const [adminMove, setAdminMove] = useState(null); // the account awaiting the admin's confirm
+  const switchAccount = async (userId, confirmed = false) => {
     if (!userId || userId === me || switching) return;
+    if (isImpersonating() && !confirmed) { setAdminMove(accounts.find((a) => a.id === userId) || null); return; }
+    setAdminMove(null);
     setSwitching(true); setSwitchErr(null);
     try {
-      const r = await api.post('/me/switch', { user_id: userId });
+      const r = await (confirmed ? api.postConfirmed : api.post)('/me/switch', { user_id: userId });
       tokens.user = r.token;
       window.location.assign('/'); // full remount as the other account
     } catch (e) { setSwitching(false); setSwitchErr(e?.message || 'המעבר נכשל'); }
@@ -157,6 +162,18 @@ function UserLayout() {
   return (
     <div className="min-h-screen pb-[84px] md:pb-10">
       {impersonating && <ImpersonationGuard />}
+      {impersonating && (
+        <Modal open={!!adminMove} onClose={() => setAdminMove(null)} title="כניסה לחשבון אחר — מצב התחזות">
+          <p className="text-sm mb-4">
+            להיכנס כמנהל לחשבון <b>{adminMove?.full_name}</b>?
+            {identity ? <> זהו חשבון שלכתובת <span dir="ltr">{identity}</span> יש גישה אליו.</> : null} הכניסה תירשם ביומן הפעולות על שמך.
+          </p>
+          <div className="flex gap-2 justify-end">
+            <Button variant="ghost" onClick={() => setAdminMove(null)}>ביטול</Button>
+            <Button onClick={() => switchAccount(adminMove.id, true)}>כניסה לחשבון</Button>
+          </div>
+        </Modal>
+      )}
       {impersonating && (
         <div className="bg-ink text-white text-sm px-6 py-2 flex items-center justify-between gap-3">
           <span>מצב התחזות{name ? ` — צופה כ${name}` : ''}</span>

@@ -81,6 +81,15 @@ export async function listUserEmails(userId) {
   );
 }
 
+// The account's live primary address (its owner's identity), or null.
+export async function primaryEmailOf(userId) {
+  const [row] = await query(
+    'SELECT email FROM user_emails WHERE user_id = ? AND is_primary = 1 AND deleted_at IS NULL LIMIT 1',
+    [userId],
+  );
+  return row?.email ?? null;
+}
+
 // Every account an identity (address) may enter: its own (where the address
 // is primary) first, then the accounts that invited it. Suspended accounts are
 // left out — they cannot be switched into either.

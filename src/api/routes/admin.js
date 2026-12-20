@@ -19,7 +19,7 @@ const cleanLanIp = (transport, ip) => {
   if (!isIP(v)) throw errors.validation('כתובת IP לא תקינה', { ip: 'IPv4/IPv6 literal' });
   return v;
 };
-import { createUser, getUser, setPin, bcryptHash, setUserEmailAdmin } from '../../services/users.js';
+import { createUser, getUser, setPin, bcryptHash, setUserEmailAdmin, primaryEmailOf } from '../../services/users.js';
 import { createOrder, addPayment, leadForUser, staleItemsAfterEdit } from '../../services/crm.js';
 import { buildCatalog, priceOrder } from '../../services/catalog.js';
 import { createQuote, listQuotes, quoteWithLead, approveQuote, cleanValidUntil, quoteLock } from '../../services/quotes.js';
@@ -329,7 +329,11 @@ adminRouter.post('/users/:id/impersonate', requireSuperadmin, async (req, res, n
     const user = await getUser(req.params.id);
     if (!user) throw errors.notFound();
     await audit(req, 'impersonate', 'user', user.id);
-    res.json({ token: signUserToken(user.id, req.auth.adminId) });
+    // The account's primary address rides along as the "looking through"
+    // address: the user panel then shows the admin the same account box its
+    // owner sees (shared accounts) — see signUserToken.
+    const viewAs = await primaryEmailOf(user.id);
+    res.json({ token: signUserToken(user.id, req.auth.adminId, null, { viewAs }) });
   } catch (e) { next(e); }
 });
 
