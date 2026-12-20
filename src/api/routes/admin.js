@@ -2177,14 +2177,22 @@ adminRouter.post('/crm/leads/:id/orders', requireWrite, async (req, res, next) =
 // with a refund — at the smallest possible price. Everything after it is the ordinary
 // flow; the documents it produces are real ones. The card's place in the sales
 // pipeline is left as it was (an ordinary order would make it a customer).
+// Only on a card that no customer account sees, or on the superadmin's OWN card: an
+// order on a customer's card shows in that customer's panel and phone menu, and its
+// invoice carries their name.
 const TEST_ORDER = { description: 'בדיקת מערכת — הזמנת ניסיון', amount: 1 };
 adminRouter.post('/crm/leads/:id/test-order', requireSuperadmin, async (req, res, next) => {
   try {
     const leadId = Number(req.params.id);
-    const [before] = await query('SELECT status FROM crm_leads WHERE id = ? AND deleted_at IS NULL', [leadId]);
-    if (!before) throw errors.notFound();
-    const r = await createOrder({ leadId, ...TEST_ORDER, notes: 'הזמנת בדיקה של מנהל-על (₪1)', actor: adminActor(req) });
-    await query('UPDATE crm_leads SET status = ? WHERE id = ? AND status <> ?', [before.status, leadId, before.status]);
+    const [lead] = await query('SELECT user_id FROM crm_leads WHERE id = ? AND deleted_at IS NULL', [leadId]);
+    if (!lead) throw errors.notFound();
+    if (lead.user_id) {
+      const [own] = await query(
+        `SELECT 1 AS ok FROM admins a JOIN user_emails e ON LOWER(e.email) = LOWER(a.email)
+          WHERE a.id = ? AND e.user_id = ? AND e.deleted_at IS NULL LIMIT 1`, [req.auth.adminId, lead.user_id]);
+      if (!own) throw errors.validation('הכרטיס הזה מקושר לחשבון של לקוח — הלקוח היה רואה את הזמנת הבדיקה אצלו, והחשבונית הייתה יוצאת על שמו. פתחו את הזמנת הבדיקה בכרטיס שלכם, או בכרטיס שאינו מקושר לחשבון לקוח.');
+    }
+    const r = await createOrder({ leadId, ...TEST_ORDER, notes: 'הזמנת בדיקה של מנהל-על (₪1)', actor: adminActor(req), keepStatus: true });
     audit(req, 'crm_order_create', 'crm_order', r.id, { after: { lead_id: r.lead_id, description: r.description, amount: r.amount, test_order: true } });
     res.status(201).json({ id: r.id });
   } catch (e) { next(e); }

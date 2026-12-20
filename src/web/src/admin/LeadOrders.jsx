@@ -53,7 +53,9 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
   useEffect(() => { adminApi.get('/crm/catalog').then(setCatalog).catch(() => {}); }, []);
   const [cardcom, setCardcom] = useState({ configured: false, card: false, mode: 'test' }); // is Cardcom usable + test/live; card = may a card payment be offered here
   const [payLink, setPayLink] = useState(null); // { url, copied } — the customer's pay link for an order
-  useEffect(() => { adminApi.get('/crm/cardcom').then(setCardcom).catch(() => {}); }, []);
+  // Known only once the server answered: until then nothing may be called "a test environment".
+  const [modesKnown, setModesKnown] = useState(false);
+  useEffect(() => { adminApi.get('/crm/cardcom').then((r) => { setCardcom(r); setModesKnown(true); }).catch(() => {}); }, []);
   const showPayLink = (orderId) => run(async () => {
     const r = await adminApi.post(`/crm/orders/${orderId}/pay-link`, {});
     setPayLink({ url: r.url, copied: false });
@@ -645,9 +647,9 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
       <Modal open={!!testOrder} onClose={() => setTestOrder(null)} title="הזמנת בדיקה של ₪1">
         {testOrder && (
           <div className="space-y-3">
-            <p className="text-sm">תיפתח בכרטיס הזה <b>הזמנה אמיתית על סך ₪1</b> (״בדיקת מערכת — הזמנת ניסיון״). אחר כך משלמים אותה כמו כל הזמנה — בכרטיס אשראי או ברישום תשלום — ומפיקים לה חשבונית.</p>
+            <p className="text-sm">תיפתח בכרטיס הזה <b>הזמנה אמיתית על סך ₪1</b> (״בדיקת מערכת — הזמנת ניסיון״). אחר כך משלמים אותה כמו כל הזמנה — בכרטיס אשראי או ברישום תשלום — ומפיקים לה חשבונית. החשבונית יוצאת על שם בעל הכרטיס הזה, ולכן פותחים אותה בכרטיס שלכם (או בכרטיס שאינו מקושר לחשבון לקוח).</p>
             <p className="text-xs rounded-[10px] bg-[#FEF4D6] text-[#92400E] px-3 py-2">
-              {docs.mode === 'test' && cardcom.mode !== 'live'
+              {modesKnown && docs.mode === 'test' && cardcom.mode !== 'live'
                 ? 'השרת הזה עובד מול סביבות הבדיקה: החיוב והחשבונית יהיו של בדיקה, לא אמיתיים.'
                 : 'זה אמיתי: חיוב בכרטיס יהיה חיוב של ₪1 בפועל, והחשבונית תהיה חשבונית מס אמיתית שנרשמת בספרים. חשבונית שהופקה אפשר רק לבטל בחשבונית זיכוי.'}
             </p>

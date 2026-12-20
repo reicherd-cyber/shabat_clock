@@ -79,7 +79,7 @@ async function leadForUserLocked(userId, actor = null) {
 // billing = the customer's own invoice / contact / address details (services/orderBilling.js), or null.
 // quoteId = the price quote this order is opened from (crm_orders.quote_id is UNIQUE: a
 // second order for the same quote is refused by the database), or null.
-export async function createOrder({ leadId, description, amount, notes = null, items = null, payPref = null, billing = null, actor = null, quoteId = null }) {
+export async function createOrder({ leadId, description, amount, notes = null, items = null, payPref = null, billing = null, actor = null, quoteId = null, keepStatus = false }) {
   const desc = String(description || '').trim();
   const amt = Number(amount);
   if (!desc) throw errors.validation('description required', { description: 'required' });
@@ -90,8 +90,9 @@ export async function createOrder({ leadId, description, amount, notes = null, i
     'INSERT INTO crm_orders (lead_id, description, amount, notes, items, pay_pref, billing, created_by, quote_id) VALUES (?,?,?,?,?,?,?,?,?)',
     [lead.id, desc.slice(0, 255), amt, notes || null, items?.length ? JSON.stringify(items) : null, ['card', 'rep'].includes(payPref) ? payPref : null, billing ? JSON.stringify(billing) : null, actor, quoteId ? Number(quoteId) : null],
   );
-  // An order makes the lead a customer — the pipeline moves by itself.
-  await query("UPDATE crm_leads SET status = 'customer', updated_by = ? WHERE id = ? AND status <> 'customer'", [actor, lead.id]);
+  // An order makes the lead a customer — the pipeline moves by itself (keepStatus:
+  // not for the superadmin's ₪1 test order, which is no sale).
+  if (!keepStatus) await query("UPDATE crm_leads SET status = 'customer', updated_by = ? WHERE id = ? AND status <> 'customer'", [actor, lead.id]);
   return { id: r.insertId, lead_id: lead.id, lead_name: lead.name, description: desc, amount: amt };
 }
 
