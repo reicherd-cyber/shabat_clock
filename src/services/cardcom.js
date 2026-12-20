@@ -166,11 +166,14 @@ export async function cardcomStatus() {
 
 // The switch for paying by card on the LIVE terminal (production). It was off from
 // 2026-12-10 (owner's decision, while the accounting moved to Sumit) and is back on
-// since 2026-12-17: Cardcom charges the card, Sumit issues the invoice. When true:
+// from 2026-12-17: Cardcom charges the card, Sumit issues the invoice. Off again since
+// 2026-12-20: the live terminal 203812 has no pay page permission (Cardcom answers
+// "No permission for module: DealLocations.LowProfile") — turn back on only after
+// Cardcom enables the pay page on that terminal and a real payment went through. When true:
 // no card option for customers, no pay links from the office, no new payment pages on
 // a live server; a TEST-mode server (dev) keeps card payments either way, and payments
 // already in flight are still verified and recorded (settle / webhook).
-export const CARD_PAYMENTS_SUSPENDED_LIVE = false;
+export const CARD_PAYMENTS_SUSPENDED_LIVE = true;
 export const CARD_OFF_MSG = 'תשלום בכרטיס אשראי אינו זמין כרגע — לתשלום צרו קשר עם זימנא: 04-3131481';
 // Pure: status = { configured, mode }.
 export const cardPayAllowed = (status, suspended = CARD_PAYMENTS_SUSPENDED_LIVE) => Boolean(status?.configured) && !(suspended && status.mode === 'live');
