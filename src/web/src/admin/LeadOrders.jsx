@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { adminApi } from '../api.js';
+import { adminApi, adminRole } from '../api.js';
 import { Button, Input, Select, Modal, ErrorNote, useAsync } from '../ui.jsx';
 import { Plus, Minus, Trash2, Link2, FileText, Copy, Check, Send, Mail, MessageCircle, Pencil, Ban } from 'lucide-react';
 
@@ -79,6 +79,8 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
   const [editQuote, setEditQuote] = useState(null); // { id, description, amount, notes, valid_until, sent }
   const [quoteAct, setQuoteAct] = useState(null); // { type: 'approve' | 'cancel', q } awaiting confirmation
   const [issueInv, setIssueInv] = useState(null); // payment pending 'issue invoice now' confirmation
+  const [testOrder, setTestOrder] = useState(null); // { leadId } — the superadmin's ₪1 test order awaiting confirmation
+  const isSuper = adminRole() === 'superadmin';
   const [cancelInv, setCancelInv] = useState(null); // { p, reason } — an invoice awaiting the 'cancel it' confirmation
   // wa.me wants an international number without + or leading zero.
   const waNumber = (phone) => { const d = String(phone || '').split(',')[0].replace(/\D/g, ''); return d.startsWith('0') ? `972${d.slice(1)}` : d; };
@@ -109,7 +111,7 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
   const orderById = (id) => (lead?.orders || []).find((x) => x.id === id) || null;
   const list = (lead?.orders || []).filter((o) => !only || o.id === only);
   const quotes = only ? [] : (lead?.quotes || []);
-  const anyDialog = Boolean(orderForm || payForm || editOrder || delPay || sendInv || proforma || issueInv || payLink || editQuote || quoteAct);
+  const anyDialog = Boolean(orderForm || payForm || editOrder || delPay || sendInv || proforma || issueInv || payLink || editQuote || quoteAct || testOrder);
   // A dialog that closed takes its error with it — it must not resurface on the list.
   useEffect(() => { if (!anyDialog) setError(null); }, [anyDialog]); // eslint-disable-line react-hooks/exhaustive-deps
   // An error of an action done straight on the list (status, delete, pay link) shows on
@@ -127,7 +129,8 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
       target = r.id;
       if (Number(lead?.id) !== Number(r.id)) await onLeadCreated?.(r.id);
     }
-    setOrderForm({ kind, qty: {}, notes: '', leadId: target, valid_until: '' });
+    if (kind === 'test') setTestOrder({ leadId: target });
+    else setOrderForm({ kind, qty: {}, notes: '', leadId: target, valid_until: '' });
   }).catch(() => {});
   const openNewQuote = (leadId = null) => openNew(leadId, 'quote');
 
@@ -208,10 +211,19 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
         <b className="text-sm">{only ? 'הזמנה' : 'הזמנות'}</b>
         {/* one order on its own (the orders page): a new order is opened from the page itself */}
         {!only && (
-        <Button variant="ghost" className="!px-2 !py-1 text-xs"
-          disabled={busy || !canAdd} onClick={() => openNew()}>
-          <span className="inline-flex items-center gap-1"><Plus size={13} />הזמנה</span>
-        </Button>
+        <div className="flex items-center gap-1">
+          {/* מנהל-על בלבד: הזמנת בדיקה אמיתית של שקל אחד */}
+          {isSuper && (
+          <Button variant="ghost" className="!px-2 !py-1 text-xs" title="הזמנה אמיתית של ₪1 לבדיקת תשלום וחשבונית — למנהל-על בלבד"
+            disabled={busy || !canAdd} onClick={() => openNew(null, 'test')}>
+            <span className="inline-flex items-center gap-1"><Plus size={13} />בדיקה ₪1</span>
+          </Button>
+          )}
+          <Button variant="ghost" className="!px-2 !py-1 text-xs"
+            disabled={busy || !canAdd} onClick={() => openNew()}>
+            <span className="inline-flex items-center gap-1"><Plus size={13} />הזמנה</span>
+          </Button>
+        </div>
         )}
       </div>
       <ErrorNote error={sectionError} />
@@ -624,6 +636,29 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
                 await changed();
               })}>כן, הפק חשבונית</Button>
               <Button variant="ghost" onClick={() => setIssueInv(null)}>ביטול</Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* הזמנת בדיקה של ₪1 — מנהל-על בלבד, רק אחרי אישור */}
+      <Modal open={!!testOrder} onClose={() => setTestOrder(null)} title="הזמנת בדיקה של ₪1">
+        {testOrder && (
+          <div className="space-y-3">
+            <p className="text-sm">תיפתח בכרטיס הזה <b>הזמנה אמיתית על סך ₪1</b> (״בדיקת מערכת — הזמנת ניסיון״). אחר כך משלמים אותה כמו כל הזמנה — בכרטיס אשראי או ברישום תשלום — ומפיקים לה חשבונית.</p>
+            <p className="text-xs rounded-[10px] bg-[#FEF4D6] text-[#92400E] px-3 py-2">
+              {docs.mode === 'test' && cardcom.mode !== 'live'
+                ? 'השרת הזה עובד מול סביבות הבדיקה: החיוב והחשבונית יהיו של בדיקה, לא אמיתיים.'
+                : 'זה אמיתי: חיוב בכרטיס יהיה חיוב של ₪1 בפועל, והחשבונית תהיה חשבונית מס אמיתית שנרשמת בספרים. חשבונית שהופקה אפשר רק לבטל בחשבונית זיכוי.'}
+            </p>
+            <ErrorNote error={error} />
+            <div className="flex gap-2">
+              <Button disabled={busy} onClick={() => run(async () => {
+                await adminApi.post(`/crm/leads/${testOrder.leadId}/test-order`);
+                setTestOrder(null);
+                await changed();
+              })}>כן, פתח הזמנה של ₪1</Button>
+              <Button variant="ghost" onClick={() => setTestOrder(null)}>ביטול</Button>
             </div>
           </div>
         )}

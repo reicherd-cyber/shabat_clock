@@ -2172,6 +2172,24 @@ adminRouter.post('/crm/leads/:id/orders', requireWrite, async (req, res, next) =
   } catch (e) { next(e); }
 });
 
+// A ONE-SHEKEL test order (superadmin only): a real order of ₪1 on this sales card, so
+// the whole money path can be tried for real — card charge, the invoice, cancelling it
+// with a refund — at the smallest possible price. Everything after it is the ordinary
+// flow; the documents it produces are real ones. The card's place in the sales
+// pipeline is left as it was (an ordinary order would make it a customer).
+const TEST_ORDER = { description: 'בדיקת מערכת — הזמנת ניסיון', amount: 1 };
+adminRouter.post('/crm/leads/:id/test-order', requireSuperadmin, async (req, res, next) => {
+  try {
+    const leadId = Number(req.params.id);
+    const [before] = await query('SELECT status FROM crm_leads WHERE id = ? AND deleted_at IS NULL', [leadId]);
+    if (!before) throw errors.notFound();
+    const r = await createOrder({ leadId, ...TEST_ORDER, notes: 'הזמנת בדיקה של מנהל-על (₪1)', actor: adminActor(req) });
+    await query('UPDATE crm_leads SET status = ? WHERE id = ? AND status <> ?', [before.status, leadId, before.status]);
+    audit(req, 'crm_order_create', 'crm_order', r.id, { after: { lead_id: r.lead_id, description: r.description, amount: r.amount, test_order: true } });
+    res.status(201).json({ id: r.id });
+  } catch (e) { next(e); }
+});
+
 adminRouter.patch('/crm/orders/:id', requireWrite, async (req, res, next) => {
   try {
     const f = {};
