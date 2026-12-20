@@ -274,8 +274,13 @@ export function cancelBlocker(p, provider, modeNow = sumitMode()) {
 // refundCardPayment) BEFORE the credit document is asked for, 'none' leaves the money
 // alone (returned another way, or not at all). A refund that went through is never
 // repeated: a later retry of a credit that failed skips it.
+// After a refund whose answer was lost (refund_state 'issuing') the caller must have
+// looked in Cardcom: 'already' records that the refund is there (nothing is sent),
+// 'card' + refundChecked says it is not and sends it again.
+// Any failure after the money moved carries e.refund = { tx_id, how } so the route
+// can write it to the action log.
 // Returns { doc_number, doc_url, refunded, refund_tx_id }.
-export async function cancelPaymentInvoice(paymentId, { reason = null, actor = null, refund = null } = {}) {
+export async function cancelPaymentInvoice(paymentId, { reason = null, actor = null, refund = null, refundChecked = false } = {}) {
   const id = Number(paymentId);
   const [own] = await query('SELECT order_id FROM crm_payments WHERE id = ?', [id]);
   if (!own) throw errors.notFound();
@@ -288,12 +293,25 @@ export async function cancelPaymentInvoice(paymentId, { reason = null, actor = n
     // The money first: if Cardcom refuses, nothing was cancelled.
     let refunded = p.refund_state === 'done';
     let refundTx = p.refund_tx_id || null;
+    let movedNow = null; // 'card' = refunded in this request, 'already' = recorded as found in Cardcom
     if (isCardPayment(p) && !refunded) {
-      if (refund !== 'card' && refund !== 'none') throw errors.validation('בחרו מה קורה עם הכסף: החזר לכרטיס או ללא החזר לכרטיס');
-      if (refund === 'card') { refundTx = (await refundCardPayment(id, { actor })).refund_tx_id; refunded = true; }
+      const lost = p.refund_state === 'issuing';
+      if (refund === 'already' && !lost) throw errors.validation('אין ניסיון החזר קודם שממתין לבדיקה');
+      if (refund !== 'card' && refund !== 'none' && refund !== 'already') throw errors.validation('בחרו מה קורה עם הכסף: החזר לכרטיס או ללא החזר לכרטיס');
+      if (refund === 'card') { refundTx = (await refundCardPayment(id, { actor, checked: Boolean(refundChecked) })).refund_tx_id; refunded = true; movedNow = 'card'; }
+      if (refund === 'already') {
+        await query("UPDATE crm_payments SET refund_state = 'done', refund_at = UTC_TIMESTAMP(), refund_by = ? WHERE id = ? AND refund_state = 'issuing'", [actor, id]);
+        refunded = true; movedNow = 'already';
+      }
     }
-    // From here on the money may already be back on the card: say so with any failure.
-    const withRefundNote = (e) => { if (refunded && e instanceof ApiError) e.message = `${e.message} · שימו לב: הכסף כבר הוחזר לכרטיס — יש להשלים את ביטול החשבונית.`; return e; };
+    // From here on the money may already be back on the card: say so with any failure,
+    // and mark a failure of THIS request's refund so it reaches the action log.
+    const withRefundNote = (e) => {
+      if (movedNow && e && typeof e === 'object') e.refund = { tx_id: refundTx, how: movedNow };
+      if (refunded && e instanceof ApiError && !e.refundNoted) { e.refundNoted = true; e.message = `${e.message} · שימו לב: הכסף כבר הוחזר לכרטיס — יש להשלים את ביטול החשבונית.`; }
+      return e;
+    };
+    try {
     if (!stuck) {
       // credit_at = when the cancel was first attempted (a retry looks for the credit from that day on)
       const claim = await query("UPDATE crm_payments SET credit_state = 'issuing', credit_at = UTC_TIMESTAMP() WHERE id = ? AND credit_state IS NULL", [id]);
@@ -312,6 +330,7 @@ export async function cancelPaymentInvoice(paymentId, { reason = null, actor = n
               credit_reason = ?, credit_by = ?, deleted_at = COALESCE(deleted_at, UTC_TIMESTAMP()) WHERE id = ?`,
       [doc.doc_number, doc.doc_url, doc.ext_id, String(reason || '').trim().slice(0, 255) || null, actor, id]);
     return { doc_number: doc.doc_number, doc_url: doc.doc_url, invoice_number: p.doc_number, mode: doc.mode, refunded, refund_tx_id: refundTx };
+    } catch (e) { throw withRefundNote(e); } // also a database error after the refund
   });
   if (!r.locked) throw errors.validation('פעולה אחרת על החשבוניות של ההזמנה הזאת מתבצעת כרגע — נסו שוב בעוד רגע');
   return r.value;

@@ -633,25 +633,37 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
       <Modal open={!!cancelInv} onClose={() => setCancelInv(null)} title="לבטל את החשבונית?">
         {cancelInv && (() => {
           // תשלום בכרטיס דרך קארדקום שהכסף שלו עוד לא הוחזר: חובה לבחור מה קורה עם הכסף
-          const cp = cancelInv.p;
+          // השורה החיה של התשלום (ולא הצילום מרגע פתיחת החלון): אחרי ניסיון שנכשל
+          // ייתכן שהכסף כבר הוחזר, או שהתשובה מקארדקום אבדה — החלון חייב להראות את זה.
+          const live = (lead?.orders || []).flatMap((o) => o.payments || []).find((x) => x.id === cancelInv.p.id);
+          const cp = live ? { ...cancelInv.p, ...live } : cancelInv.p;
           const byCard = cp.method === 'credit' && !!cp.cardcom_tx_id;
           const refunded = cp.refund_state === 'done';
           const mustChoose = byCard && !refunded;
+          const lost = mustChoose && cp.refund_state === 'issuing'; // ניסיון החזר קודם בלי תשובה
           return (
           <div className="space-y-3">
             <p className="text-sm">חשבונית <b>{cancelInv.p.doc_number}</b> על סך <b>{ils(cancelInv.p.amount)}</b> תבוטל: {docs.name} תפיק עבורה <b>חשבונית זיכוי</b>, והתשלום יוסר מההזמנה (היתרה לתשלום תגדל בהתאם).</p>
             {mustChoose && (
               <div className="space-y-1.5">
                 <div className="text-sm font-semibold">מה קורה עם הכסף?</div>
+                {lost && <p className="text-xs rounded-[10px] bg-[#fde8ec] text-[#e11d48] px-3 py-2">ניסיון קודם להחזיר לכרטיס לא קיבל תשובה מקארדקום, וייתכן שהכסף כבר הוחזר. <b>לפני שבוחרים</b>, בדקו באתר קארדקום אם נרשמה עסקת זיכוי.</p>}
+                {lost && (
+                  <label className="flex items-start gap-2 text-sm cursor-pointer">
+                    <input type="radio" name="cancel-refund" className="mt-1" checked={cancelInv.refund === 'already'} onChange={() => setCancelInv({ ...cancelInv, refund: 'already' })} />
+                    <span>כבר הוחזר — מצאתי את עסקת הזיכוי באתר קארדקום (לא יישלח החזר נוסף)</span>
+                  </label>
+                )}
                 <label className="flex items-start gap-2 text-sm cursor-pointer">
                   <input type="radio" name="cancel-refund" className="mt-1" checked={cancelInv.refund === 'card'} onChange={() => setCancelInv({ ...cancelInv, refund: 'card' })} />
-                  <span>להחזיר <b>{ils(cp.amount)}</b> לכרטיס האשראי של הלקוח (דרך קארדקום)</span>
+                  {lost
+                    ? <span>לא הוחזר — בדקתי באתר קארדקום ואין עסקת זיכוי; לשלוח שוב החזר של <b>{ils(cp.amount)}</b> לכרטיס</span>
+                    : <span>להחזיר <b>{ils(cp.amount)}</b> לכרטיס האשראי של הלקוח (דרך קארדקום)</span>}
                 </label>
                 <label className="flex items-start gap-2 text-sm cursor-pointer">
                   <input type="radio" name="cancel-refund" className="mt-1" checked={cancelInv.refund === 'none'} onChange={() => setCancelInv({ ...cancelInv, refund: 'none' })} />
                   <span>ללא החזר לכרטיס (הכסף הוחזר או יוחזר בדרך אחרת, או שאינו מוחזר)</span>
                 </label>
-                {cp.refund_state === 'issuing' && <p className="text-xs text-[#92400E]">ניסיון קודם להחזיר לכרטיס לא קיבל תשובה מקארדקום. לפני שבוחרים, בדקו באתר קארדקום אם נרשמה עסקת זיכוי — אם כן, בחרו ״ללא החזר לכרטיס״.</p>}
               </div>
             )}
             <p className="text-xs rounded-[10px] bg-[#FEF4D6] text-[#92400E] px-3 py-2">
@@ -659,20 +671,25 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
               {refunded && ' הכסף כבר הוחזר לכרטיס; נשאר להפיק את חשבונית הזיכוי.'}
               {!byCard && ' הכסף עצמו אינו מוחזר ללקוח מכאן — החזר, אם צריך, מבצעים בנפרד.'}
               {mustChoose && cancelInv.refund === 'card' && ' הכסף יוחזר לכרטיס קודם; אם קארדקום ידחה את ההחזר, החשבונית לא תבוטל.'}
-              {cancelInv.p.credit_state === 'issuing' && ' ביטול קודם לא הושלם: המערכת תבדוק קודם אם חשבונית הזיכוי כבר קיימת.'}
+              {cp.credit_state === 'issuing' && ' ביטול קודם לא הושלם: המערכת תבדוק קודם אם חשבונית הזיכוי כבר קיימת.'}
             </p>
             <Input placeholder="סיבת הביטול (לשימוש פנימי)" maxLength={255} value={cancelInv.reason} onChange={(e) => setCancelInv({ ...cancelInv, reason: e.target.value })} />
             <ErrorNote error={error} />
             <div className="flex gap-2">
               <Button variant="danger" disabled={busy || (mustChoose && !cancelInv.refund)} onClick={() => run(async () => {
                 try {
-                  await adminApi.post(`/crm/payments/${cancelInv.p.id}/cancel-invoice`, { reason: cancelInv.reason, ...(mustChoose ? { refund: cancelInv.refund } : {}) });
+                  await adminApi.post(`/crm/payments/${cancelInv.p.id}/cancel-invoice`, { reason: cancelInv.reason, ...(mustChoose ? { refund: cancelInv.refund, ...(lost && cancelInv.refund === 'card' ? { refund_checked: true } : {}) } : {}) });
                   setCancelInv(null);
+                } catch (e) {
+                  // נכשל: מצב הכסף אולי השתנה (הוחזר / תשובה אבדה) — הבחירה מתאפסת,
+                  // והחלון מציג את השורה המעודכנת. מי שרוצה לנסות שוב בוחר מחדש.
+                  setCancelInv((c) => (c ? { ...c, refund: null } : c));
+                  throw e;
                 } finally {
-                  // גם אחרי כישלון: ייתכן שהכסף כבר הוחזר לכרטיס — השורה צריכה להתעדכן
-                  await changed();
+                  // גם אחרי כישלון השורה צריכה להתעדכן; כישלון של הרענון לא מסתיר את השגיאה המקורית
+                  try { await changed(); } catch { /* הרשימה תתרענן בפעולה הבאה */ }
                 }
-              })}>{mustChoose && cancelInv.refund === 'card' ? 'כן, החזר לכרטיס ובטל חשבונית' : 'כן, בטל חשבונית'}</Button>
+              })}>{mustChoose && cancelInv.refund === 'card' ? (lost ? 'כן, שלח שוב החזר ובטל חשבונית' : 'כן, החזר לכרטיס ובטל חשבונית') : 'כן, בטל חשבונית'}</Button>
               <Button variant="ghost" onClick={() => setCancelInv(null)}>השאר כמו שהיא</Button>
             </div>
           </div>

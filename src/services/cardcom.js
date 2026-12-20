@@ -406,12 +406,23 @@ export function refundBlocker(p, tx, modeNow = modeFor()) {
 }
 export const isCardPayment = (p) => Boolean(p && p.method === 'credit' && p.cardcom_tx_id);
 
+// Pure: may a refund be SENT to Cardcom for a payment in this refund state? After an
+// answer that never came ('issuing') the refund may already exist, so it is sent again
+// only when a person says they looked in Cardcom and found no refund transaction
+// ('checked'). The terminal's "no second refund" setting is not relied on.
+export function refundResendBlocker(refundState, checked = false) {
+  if (refundState === 'issuing' && !checked) {
+    return 'ניסיון קודם להחזיר לכרטיס לא קיבל תשובה מקארדקום, וייתכן שהכסף כבר הוחזר. בדקו באתר קארדקום אם נרשמה עסקת זיכוי, ובחרו בהתאם: ״כבר הוחזר״ או ״לא הוחזר — לשלוח שוב״.';
+  }
+  return null;
+}
+
 // Return the whole charge of one card payment to the card (Transactions/
-// RefundByTransactionId). Cardcom refuses a second refund of the same transaction
-// (AllowMultipleRefunds is off), which is what makes a retry safe. Claimed before
-// Cardcom is called; an answer that never came leaves refund_state 'issuing' — the
-// refund may exist. Returns { refund_tx_id }. The caller holds the order's lock.
-export async function refundCardPayment(paymentId, { actor = null } = {}) {
+// RefundByTransactionId). Claimed before Cardcom is called; an answer that never came
+// leaves refund_state 'issuing' — the refund may exist, and it is NOT sent again unless
+// the caller passes 'checked' (refundResendBlocker). Returns { refund_tx_id }. The
+// caller holds the order's lock.
+export async function refundCardPayment(paymentId, { actor = null, checked = false } = {}) {
   const id = Number(paymentId);
   const [p] = await query('SELECT id, order_id, amount, method, cardcom_tx_id, refund_state FROM crm_payments WHERE id = ?', [id]);
   const [tx] = p?.cardcom_tx_id ? await query('SELECT id, status, mode, amount, tranzaction_id FROM cardcom_transactions WHERE id = ?', [p.cardcom_tx_id]) : [];
@@ -420,6 +431,8 @@ export async function refundCardPayment(paymentId, { actor = null } = {}) {
   const c = credsFor(tx.mode);
   if (!c || !c.apiPassword) throw errors.validation('אי אפשר להחזיר לכרטיס מכאן: סיסמת ה-API של קארדקום לא מוגדרת בשרת');
   const stuck = p.refund_state === 'issuing';
+  const again = refundResendBlocker(p.refund_state, checked);
+  if (again) throw errors.validation(again);
   const claim = await query("UPDATE crm_payments SET refund_state = 'issuing', refund_at = UTC_TIMESTAMP() WHERE id = ? AND (refund_state IS NULL OR refund_state = 'issuing')", [id]);
   if (!claim.affectedRows) throw errors.validation('ההחזר לכרטיס כבר בוצע');
   let res;
@@ -427,13 +440,13 @@ export async function refundCardPayment(paymentId, { actor = null } = {}) {
     res = await post('Transactions/RefundByTransactionId', { ApiName: c.apiName, ApiPassword: c.apiPassword, TransactionId: Number(tx.tranzaction_id) });
   } catch (e) {
     console.error(`[cardcom] refund of payment ${id} (transaction ${tx.tranzaction_id}) — outcome unknown: ${e.message}`);
-    throw new ApiError(502, 'CARDCOM_UNKNOWN', 'קארדקום לא ענתה ולא ידוע אם הכסף הוחזר לכרטיס. בדקו באתר קארדקום אם נרשמה עסקת זיכוי, ואז לחצו שוב על ״בטל חשבונית״.');
+    throw new ApiError(502, 'CARDCOM_UNKNOWN', 'קארדקום לא ענתה ולא ידוע אם הכסף הוחזר לכרטיס. בדקו באתר קארדקום אם נרשמה עסקת זיכוי, ואז בחרו כאן לפי מה שמצאתם. אל תשלחו את ההחזר שוב בלי לבדוק.');
   }
   if (Number(res.ResponseCode) !== 0) {
     // A first attempt that Cardcom refused changed nothing. A refusal on a RETRY may
     // mean "already refunded" (the lost answer was a success) — keep the mark.
     if (!stuck) await query("UPDATE crm_payments SET refund_state = NULL, refund_at = NULL WHERE id = ? AND refund_state = 'issuing'", [id]).catch(() => {});
-    throw errors.validation(`קארדקום דחה את ההחזר לכרטיס: ${res.Description || res.ResponseCode}${stuck ? ' — ייתכן שההחזר כבר בוצע בניסיון הקודם: בדקו באתר קארדקום, ואם כן בחרו ״ללא החזר לכרטיס״' : ''}`);
+    throw errors.validation(`קארדקום דחה את ההחזר לכרטיס: ${res.Description || res.ResponseCode}${stuck ? ' — ייתכן שההחזר כבר בוצע בניסיון הקודם: בדקו באתר קארדקום, ואם כן בחרו ״כבר הוחזר״' : ''}`);
   }
   const refundTx = Number(res.NewTranzactionId) || null;
   await query("UPDATE crm_payments SET refund_state = 'done', refund_tx_id = ?, refund_at = UTC_TIMESTAMP(), refund_by = ? WHERE id = ?", [refundTx, actor, id]);

@@ -2328,12 +2328,20 @@ adminRouter.post('/crm/payments/:id/invoice', requireWrite, async (req, res, nex
 // or 'none'.
 adminRouter.post('/crm/payments/:id/cancel-invoice', requireWrite, async (req, res, next) => {
   try {
-    const refund = ['card', 'none'].includes(req.body?.refund) ? req.body.refund : null;
-    const out = await cancelPaymentInvoice(req.params.id, { reason: req.body?.reason, actor: adminActor(req), refund });
+    const refund = ['card', 'none', 'already'].includes(req.body?.refund) ? req.body.refund : null;
+    const out = await cancelPaymentInvoice(req.params.id, { reason: req.body?.reason, actor: adminActor(req), refund, refundChecked: req.body?.refund_checked === true });
     audit(req, 'crm_payment_cancel_invoice', 'crm_payment', Number(req.params.id), { after: { invoice: out.invoice_number, credit: out.doc_number, mode: out.mode, refund_choice: refund, refunded: out.refunded, refund_tx: out.refund_tx_id, reason: String(req.body?.reason || '').slice(0, 255) || null } });
     res.json(out);
   } catch (e) {
-    if (e?.code === 'CARDCOM_UNKNOWN') audit(req, 'crm_payment_cancel_invoice', 'crm_payment', Number(req.params.id), { after: { outcome: 'unknown', refund_choice: req.body?.refund || null } });
+    // Money that moved is always logged, also when the cancel itself then failed
+    // (e.refund, set by cancelPaymentInvoice); so is an outcome nobody knows.
+    if (e?.code === 'CARDCOM_UNKNOWN' || e?.refund) {
+      audit(req, 'crm_payment_cancel_invoice', 'crm_payment', Number(req.params.id), { after: {
+        outcome: e?.code === 'CARDCOM_UNKNOWN' ? 'unknown' : 'failed', refund_choice: req.body?.refund || null,
+        refunded: Boolean(e?.refund), refund_tx: e?.refund?.tx_id ?? null, refund_how: e?.refund?.how ?? null,
+        error: String(e?.message || '').slice(0, 200),
+      } });
+    }
     next(e);
   }
 });

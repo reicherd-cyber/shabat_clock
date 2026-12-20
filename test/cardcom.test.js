@@ -170,3 +170,11 @@ test('a refund to the card: only a Cardcom card payment, the whole charge, on th
   assert.match(refundBlocker(p, { ...tx, tranzaction_id: null }, 'live'), /לא נמצאה/);
   assert.match(refundBlocker({ ...p, amount: '200.00' }, tx, 'live'), /שונה מסכום העסקה/);
 });
+
+test('a refund whose answer was lost is sent again only after a person checked in Cardcom', async () => {
+  const { refundResendBlocker } = await import('../src/services/cardcom.js');
+  assert.equal(refundResendBlocker(null), null, 'a first refund is sent');
+  assert.match(refundResendBlocker('issuing'), /בדקו באתר קארדקום/, 'a plain retry is refused');
+  assert.match(refundResendBlocker('issuing', false), /בדקו באתר קארדקום/);
+  assert.equal(refundResendBlocker('issuing', true), null, 'sent again once someone looked and found no refund');
+});
