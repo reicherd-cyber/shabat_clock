@@ -356,7 +356,8 @@ export function useLeadOrders({ lead, userId = null, only = null, onChanged, onL
                   <span className="inline-flex items-center gap-1"><FileText size={12} />חשבון עסקה</span>
                 </Button>
               )}
-              {o.status !== 'cancelled' && left > 0 && cardcom.card && (
+              {/* כשהתשלום בכרטיס כבוי בשרת: רק מנהל-על, ורק בהזמנת הבדיקה של ₪1 */}
+              {o.status !== 'cancelled' && left > 0 && (cardcom.card || (cardcom.configured && isSuper && o.description === 'בדיקת מערכת — הזמנת ניסיון' && Number(o.amount) === 1)) && (
                 <Button variant="ghost" className={`!px-2 !py-0.5 text-xs ${docs.configured ? '' : 'ms-auto'}`} disabled={busy} onClick={() => showPayLink(o.id)}>
                   <span className="inline-flex items-center gap-1"><Link2 size={12} />קישור לתשלום בכרטיס</span>
                 </Button>

@@ -179,3 +179,11 @@ test('a refund whose answer was lost is sent again only after a person checked i
   assert.match(refundResendBlocker('issuing', false), /בדקו באתר קארדקום/);
   assert.equal(refundResendBlocker('issuing', true), null, 'sent again once someone looked and found no refund');
 });
+
+test('the superadmin test order is recognised only by its exact description and ₪1 amount', async () => {
+  const { looksLikeTestOrder, TEST_ORDER } = await import('../src/services/cardcom.js');
+  assert.equal(looksLikeTestOrder({ description: TEST_ORDER.description, amount: '1.00' }), true);
+  assert.equal(looksLikeTestOrder({ description: TEST_ORDER.description, amount: '900.00' }), false, 'a real amount is never a test order');
+  assert.equal(looksLikeTestOrder({ description: 'ערוץ אחד', amount: '1.00' }), false);
+  assert.equal(looksLikeTestOrder(null), false);
+});

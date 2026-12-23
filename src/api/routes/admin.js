@@ -23,7 +23,7 @@ import { createUser, getUser, setPin, bcryptHash, setUserEmailAdmin, primaryEmai
 import { createOrder, addPayment, leadForUser, staleItemsAfterEdit } from '../../services/crm.js';
 import { buildCatalog, priceOrder } from '../../services/catalog.js';
 import { createQuote, listQuotes, quoteWithLead, approveQuote, cleanValidUntil, quoteLock } from '../../services/quotes.js';
-import { cardPayStatus, ensurePayToken, proformaCurrent, orderWithLead } from '../../services/cardcom.js';
+import { cardPayStatus, ensurePayToken, proformaCurrent, orderWithLead, TEST_ORDER, isSuperTestOrder } from '../../services/cardcom.js';
 import { createManualDocument, createProformaDocument, docsStatus, docMethods, docsProviderName, invoiceOrderLock, docColumns, DOC_SET_SQL, cancelPaymentInvoice, releasable } from '../../services/invoicing.js';
 import { contactCard } from '../../services/contactCard.js';
 import { ensureContact } from '../../services/contacts.js';
@@ -2136,7 +2136,12 @@ adminRouter.get('/crm/cardcom', async (req, res, next) => {
 // on Cardcom when the customer presses "pay").
 adminRouter.post('/crm/orders/:id/pay-link', requireWrite, async (req, res, next) => {
   try {
-    if (!(await cardPayStatus()).card) throw errors.validation('תשלום בכרטיס אשראי מושבת כרגע בשרת הזה — אין קישור תשלום');
+    const st = await cardPayStatus();
+    if (!st.card) {
+      // Switched off for customers: only a superadmin, only for the ₪1 test order.
+      const [o] = await query('SELECT description, amount, created_by FROM crm_orders WHERE id = ? AND deleted_at IS NULL', [Number(req.params.id)]);
+      if (!(st.configured && req.auth.role === 'superadmin' && await isSuperTestOrder(o))) throw errors.validation('תשלום בכרטיס אשראי מושבת כרגע בשרת הזה — אין קישור תשלום');
+    }
     const token = await ensurePayToken(Number(req.params.id));
     audit(req, 'crm_order_pay_link', 'crm_order', Number(req.params.id));
     res.json({ url: `${req.protocol}://${req.get('host')}/pay/${token}` });
@@ -2180,7 +2185,6 @@ adminRouter.post('/crm/leads/:id/orders', requireWrite, async (req, res, next) =
 // Only on a card that no customer account sees, or on the superadmin's OWN card: an
 // order on a customer's card shows in that customer's panel and phone menu, and its
 // invoice carries their name.
-const TEST_ORDER = { description: 'בדיקת מערכת — הזמנת ניסיון', amount: 1 };
 adminRouter.post('/crm/leads/:id/test-order', requireSuperadmin, async (req, res, next) => {
   try {
     const leadId = Number(req.params.id);

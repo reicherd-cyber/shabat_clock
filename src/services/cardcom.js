@@ -183,9 +183,29 @@ export async function cardPayStatus() {
   return { ...s, card: cardPayAllowed(s) };
 }
 
+// The superadmin's ₪1 test order (admin route /crm/leads/:id/test-order) is the one
+// order that may still be paid by card while the live switch above is off — so the
+// owner can try a real charge on production without opening card payments to
+// customers. Recognised by what only that route writes: the fixed description, the
+// ₪1 amount, and a creator who is a superadmin today.
+export const TEST_ORDER = { description: 'בדיקת מערכת — הזמנת ניסיון', amount: 1 };
+export const looksLikeTestOrder = (o) => Boolean(o) && o.description === TEST_ORDER.description && Math.abs(Number(o.amount) - TEST_ORDER.amount) < 0.005;
+export async function isSuperTestOrder(order) {
+  if (!looksLikeTestOrder(order)) return false;
+  const m = /^admin:(\d+)$/.exec(String(order.created_by || ''));
+  if (!m) return false;
+  const [a] = await query("SELECT 1 AS ok FROM admins WHERE id = ? AND role = 'superadmin' AND is_active = 1", [Number(m[1])]);
+  return Boolean(a);
+}
+// May THIS order be paid by card here: the general switch, or the test order above.
+export async function cardAllowedForOrder(order) {
+  const s = await cardPayStatus();
+  return s.card || (s.configured && await isSuperTestOrder(order));
+}
+
 // ── orders ────────────────────────────────────────────────────────────────────
 
-const ORDER_SQL = `SELECT o.id, o.lead_id, o.description, o.amount, o.status, o.items, o.pay_token, o.billing,
+const ORDER_SQL = `SELECT o.id, o.lead_id, o.description, o.amount, o.status, o.items, o.pay_token, o.billing, o.created_by,
     COALESCE((SELECT SUM(p.amount) FROM crm_payments p WHERE p.order_id = o.id AND p.deleted_at IS NULL), 0) AS paid
   FROM crm_orders o WHERE o.deleted_at IS NULL AND `;
 const LEAD_SQL = 'SELECT id, name, phone, email, city, tax_id, user_id FROM crm_leads WHERE id = ?';
@@ -228,7 +248,7 @@ async function openPaymentPage({ payToken, baseUrl, actor = null, fresh = false 
   const { order, lead, due } = found;
   if (order.status === 'cancelled') throw errors.validation('ההזמנה בוטלה');
   if (!(due > 0)) throw errors.validation('ההזמנה כבר שולמה במלואה');
-  if (!(await cardPayStatus()).card) throw errors.validation(CARD_OFF_MSG);
+  if (!(await cardAllowedForOrder(order))) throw errors.validation(CARD_OFF_MSG);
   const c = await creds();
   // One open page per order: a second press (another tab, a spouse with the same
   // link) gets the SAME Cardcom page back instead of a second page for the full
