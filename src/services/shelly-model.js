@@ -12,17 +12,16 @@ export function shellyModelName(code) {
   return `Shelly ${family} ${Number(m[2])}${m[3] === 'P' ? 'PM' : ''}${m[4] === '8' ? ' Mini' : ''}`;
 }
 // What the unit STICKER calls the model: our brand and the channel count, not the
-// maker's name (owner's request 2026-12-26) — "Shelly Pro 4PM" → "Zimna 4 ערוצים",
-// "Shelly Plus 1PM Mini" → "Zimna ערוץ אחד"; a name with no count → "Zimna". Sticker
+// maker's name (owner's request 2026-12-26) — "Shelly Pro 4PM" → "זימנא 4 ערוצים",
+// "Shelly Plus 1PM Mini" → "זימנא ערוץ אחד"; a name with no count → "זימנא". Sticker
 // only: admin pages and the installer's own texts keep the real model name. The
 // installer page does the same by hand in printSticker() (shellyOnboard.js) — keep
-// in step. The line is printed in an RTL box: the Latin brand sits at the right, the
-// count and the Hebrew word follow to its left, then the date.
+// in step. All Hebrew (owner's request), so the RTL line has one direction only.
 export const stickerModelLabel = (name) => {
   const s = String(name || '');
   if (/^__\w+__$/.test(s)) return s; // the installer template's placeholder
   const m = / ([1-9])(PM)?( Mini)?$/.exec(s);
-  return !m ? 'Zimna' : m[1] === '1' ? 'Zimna ערוץ אחד' : 'Zimna ' + m[1] + ' ערוצים';
+  return !m ? 'זימנא' : m[1] === '1' ? 'זימנא ערוץ אחד' : 'זימנא ' + m[1] + ' ערוצים';
 };
 export function shellyModelChannels(code) {
   const m = String(code || '').toUpperCase().match(/^S[NP0-9]SW-\d?(\d\d)[PX]/);

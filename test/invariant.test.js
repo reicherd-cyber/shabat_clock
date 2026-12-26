@@ -346,17 +346,17 @@ test('the customer Wi-Fi card shows the unit hotspot password next to the networ
   assert.ok(card.includes('shelly.some((d) => d.ap_pass)') && card.includes('{d.ap_pass}'), 'the card renders it');
 });
 
-test('the unit sticker names the model by our brand and channel count (Zimna 4 ערוצים), in the admin page and in the installer file alike', async () => {
+test('the unit sticker names the model by our brand and channel count (זימנא 4 ערוצים), in the admin page and in the installer file alike', async () => {
   const { stickerModelLabel } = await import('../src/services/shelly-model.js');
-  assert.equal(stickerModelLabel('Shelly Pro 4PM'), 'Zimna 4 ערוצים');
-  assert.equal(stickerModelLabel('Shelly Pro 2'), 'Zimna 2 ערוצים');
-  assert.equal(stickerModelLabel('Shelly Pro 3'), 'Zimna 3 ערוצים');
-  assert.equal(stickerModelLabel('Shelly Plus 1PM'), 'Zimna ערוץ אחד');
-  assert.equal(stickerModelLabel('Shelly Gen3 1PM Mini'), 'Zimna ערוץ אחד', 'the generation digit is not the channel count');
-  assert.equal(stickerModelLabel('Shelly'), 'Zimna');
+  assert.equal(stickerModelLabel('Shelly Pro 4PM'), 'זימנא 4 ערוצים');
+  assert.equal(stickerModelLabel('Shelly Pro 2'), 'זימנא 2 ערוצים');
+  assert.equal(stickerModelLabel('Shelly Pro 3'), 'זימנא 3 ערוצים');
+  assert.equal(stickerModelLabel('Shelly Plus 1PM'), 'זימנא ערוץ אחד');
+  assert.equal(stickerModelLabel('Shelly Gen3 1PM Mini'), 'זימנא ערוץ אחד', 'the generation digit is not the channel count');
+  assert.equal(stickerModelLabel('Shelly'), 'זימנא');
   assert.equal(stickerModelLabel('__MODEL__'), '__MODEL__', "the installer template's placeholder passes through");
   const { stickerHtml } = await import('../src/services/shellyOnboard.js');
   const html = stickerHtml({ mac: 'AABBCCDDEEFF', model: 'Shelly Pro 4PM', date: '1.1.2027', who: '' });
-  assert.ok(html.includes('Zimna 4 ערוצים ·') && !html.includes('Shelly') && !html.includes('4PM'), 'the printed line says Zimna 4 ערוצים');
+  assert.ok(html.includes('זימנא 4 ערוצים ·') && !html.includes('Shelly') && !html.includes('4PM'), 'the printed line says זימנא 4 ערוצים');
   assert.ok(html.includes('.sub{direction:rtl'), 'the line is laid out right to left');
 });
