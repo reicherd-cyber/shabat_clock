@@ -699,9 +699,23 @@ async function noVerifyAndCheck(){
 // rotate time servers (each needs its own reboot), and report. true = synced.
 async function ensureClock(){
  if(!IP)return true;
- log('ממתין שהמכשיר יקבל שעה משרת הזמן (עד כדקה)...');
- for(;;){
-  for(let i=0;i<9;i++){const st=await wsRpc(IP,'Sys.GetStatus',4000);if(st&&Number(st.unixtime)>1700000000){log('השעון מסונכרן ✓','ok');return true}await sleep(5000)}
+ // A firmware from 1.6 on connects without the clock (see above) — nothing to wait for.
+ const fw=String((INFO_BY_MAC[String(parseMac($('mac').value)||'').toLowerCase()]||{}).fw||'').split('.');
+ if(Number(fw[0])>1||(Number(fw[0])===1&&Number(fw[1])>=6)){log('קושחה '+fw.join('.')+' — אין צורך להמתין לשעון.','ok');return true}
+ log('ממתין שהמכשיר יקבל שעה משרת הזמן (בדרך כלל כמה שניות, עד כשתי דקות)...');
+ // Patience first, restarts last: a unit on a weak Wi-Fi link loses the single
+ // time packet again and again, and each restart throws the wait away (a real
+ // 1.3.2 Pro 2 at -82 dBm, 2026-12-26). So the first server gets two minutes,
+ // a replacement one. The server is asked too: a unit that connected is done,
+ // whatever its clock says.
+ for(let round=0;;round++){
+  const until=Date.now()+(round===0?120000:60000);
+  for(let i=0;Date.now()<until;i++){
+   const st=await wsRpc(IP,'Sys.GetStatus',3000);
+   if(st&&Number(st.unixtime)>1700000000){log('השעון מסונכרן ✓','ok');return true}
+   if(i%3===2&&STATUS_URL){try{const r=await(await fetch(STATUS_URL,{cache:'no-store',signal:AbortSignal.timeout(4000)})).json();if(r.connected&&r.mac_ok){log('המכשיר כבר מחובר לשרת ✓','ok');return true}}catch(e){}}
+   await sleep(2000);
+  }
   if(sntpIdx>=B.sntp.length-1)return false;
   sntpIdx++;log('השעון עדיין לא מסונכרן — מגדיר שרת זמן חלופי ('+(sntpIdx+1)+'/'+B.sntp.length+') ומאתחל...','warn');
   await rpc(B.sntp[sntpIdx]);await rpc(B.reboot).catch(()=>{});
@@ -735,6 +749,9 @@ async function scanSsids(ip){
  return SCAN.inflight;
 }
 const squash=(x)=>String(x).split(' ').join('').toLowerCase();
+// How strongly the DEVICE hears a network (its own scan) — null when unknown.
+function netRssi(ssid){const n=(SCAN.nets||[]).find(x=>x.ssid===ssid);return n&&Number.isFinite(Number(n.rssi))?Number(n.rssi):null}
+const WEAK_RSSI=-75;
 // The device's own scan settles the EXACT network name. SSIDs may carry spaces
 // the installer can't see — a real "david 2.4 " ended in a space, the trimmed
 // name matched nothing, and the device sat on "connecting" forever (2026-10-12).
@@ -778,7 +795,14 @@ async function scanNetworks(ip,force){
 $('wifiScan').onclick=()=>{if(DEVIP)scanNetworks(DEVIP,true)};
 function wifiFailText(ssid,r,st){
  if(r&&r.seen===false)return 'המכשיר לא רואה רשת בשם "'+esc(ssid)+'". רשתות שהמכשיר כן רואה: '+(r.list.length?r.list.map(esc).join(', '):'אין')+'. בדקו את השם (המכשיר קולט רק 2.4GHz) — או, אם זו רשת מוסתרת, שלחו בכל זאת.';
- if(r&&r.seen===true)return 'המכשיר רואה את הרשת "'+esc(ssid)+'" אבל לא הצליח להתחבר אליה (מצב: '+esc((st&&st.status)||'לא ידוע')+') — כנראה סיסמה שגויה. תקנו ולחצו שוב — אתם עדיין על רשת המכשיר.';
+ if(r&&r.seen===true){
+  // Not every failed join is a wrong password: a weak link fails the same way,
+  // and a unit that did not answer the status question told us nothing.
+  const sig=netRssi(ssid);
+  if(sig!==null&&sig<WEAK_RSSI)return 'המכשיר רואה את הרשת "'+esc(ssid)+'" אבל לא הצליח להתחבר אליה. הקליטה במקום שבו המכשיר נמצא חלשה ('+sig+' dBm) — זו כנראה הסיבה. קרבו את המכשיר לנתב או חברו אליו כבל רשת, ולחצו שוב. אם לא בטוחים בסיסמה — בדקו גם אותה. אתם עדיין על רשת המכשיר.';
+  if(!(st&&st.status))return 'המכשיר רואה את הרשת "'+esc(ssid)+'" אבל לא ענה כשנשאל אם התחבר — ייתכן שהוא עדיין מתחבר, שהקליטה חלשה, או שהסיסמה שגויה. המתינו כמה שניות ולחצו שוב; אם זה חוזר — בדקו את הסיסמה. אתם עדיין על רשת המכשיר.';
+  return 'המכשיר רואה את הרשת "'+esc(ssid)+'" אבל לא הצליח להתחבר אליה (מצב: '+esc(st.status)+') — כנראה סיסמה שגויה. תקנו ולחצו שוב — אתם עדיין על רשת המכשיר.';
+ }
  return 'המכשיר לא הצליח להתחבר לרשת "'+esc(ssid)+'" — כנראה שם רשת או סיסמה שגויים. תקנו את הפרטים ולחצו שוב (אתם עדיין על רשת המכשיר — אפשר לתקן מיד).';
 }
 // The server-side config every path writes: certificate, broker, time server.
@@ -794,7 +818,7 @@ const SKIP_LABEL='דלג על ה-Wi-Fi לעת עתה — שלח רק הגדרו�
 function offerSkip(){if(STAGE==='wifi'&&!PROVISIONED&&DEVIP)actionBtn(SKIP_LABEL,skipWifi,true)}
 const isHotspot=(ip)=>ip&&(ip===DEVIP||ip==='192.168.33.1');
 async function rpc(body){await fetch('http://'+IP+'/rpc',{method:'POST',mode:'no-cors',cache:'no-store',body,signal:AbortSignal.timeout(10000)})}
-async function waitBack(){log('ממתין שהמכשיר יופעל מחדש...');await sleep(6000);for(let i=0;i<30;i++){if(await ping(IP))return true;await sleep(2000)}return false}
+async function waitBack(){log('ממתין שהמכשיר יופעל מחדש (כ-15 שניות)...');await sleep(4000);const until=Date.now()+180000;while(Date.now()<until){if(await ping(IP,2500))return true;await sleep(1000)}return false}
 async function serverCheck(seconds){log('בודק מול השרת אם המכשיר התחבר...');const until=Date.now()+seconds*1000;while(Date.now()<until){try{const r=await(await fetch(STATUS_URL+'&who=1',{cache:'no-store'})).json();if(r.connected&&r.mac_ok){SERVER_DEV=r.device||null;SERVER_MODEL=r.model_name||'';return 'ok'}if(r.connected&&!r.mac_ok)return 'wrong';}catch(e){}await sleep(4000)}return 'no'}
 function actionBtn(txt,fn,alt){const b=document.createElement('button');b.textContent=txt;if(alt)b.className='alt';b.onclick=()=>{$('actions').innerHTML='';fn()};$('actions').appendChild(b)}
 // Router check: the router must not be powered THROUGH a Shelly channel — a real
@@ -1088,6 +1112,8 @@ async function stageWifi(){
 // Send the station config and VERIFY the join — a wrong password surfaces here,
 // while fixing it is a keystroke away.
 async function sendWifi(ssid,wifiPass,r){
+ const sig=netRssi(ssid);
+ if(sig!==null&&sig<WEAK_RSSI)log('שימו לב: המכשיר קולט את הרשת "'+ssid+'" חלש ('+sig+' dBm). ההתקנה עלולה להיות איטית או להיכשל — מומלץ לקרב את המכשיר לנתב או לחבר כבל רשת.','warn');
  log('שולח את פרטי הרשת "'+ssid+'" למכשיר...');
  try{await rpc(JSON.stringify({id:8001,method:'Wifi.SetConfig',params:{config:{sta:{ssid:ssid,pass:wifiPass,enable:true}}}}))}
  catch(e){verdict('שגיאה בשליחה — ודאו שהטלפון עדיין על רשת המכשיר (Shelly... או Zimna...) ונסו שוב.','bad');offerSkip();return}
