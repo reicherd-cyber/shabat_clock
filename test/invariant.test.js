@@ -230,7 +230,7 @@ test('installer: a sticker (MAC · model · our record when pre-assigned) is on 
   const checkBranch = auth.slice(auth.indexOf("req.query.check || '') === '1'"), auth.indexOf('const { prepareDevice }'));
   assert.ok(checkBranch.length > 100 && !/stickerRecord|registeredDevice/.test(checkBranch), 'the universal check path exposes no customer record');
   assert.equal((auth.match(/model_name: |out\.model_name = /g) || []).length, 2, 'both paths name the model by the same server rule');
-  assert.ok(onboard.includes("import { shellyModelName } from './shelly-model.js'") && !/^export function shellyModelName/m.test(onboard), 'one model-name rule, in shelly-model.js');
+  assert.ok(onboard.includes("import { shellyModelName, stickerModelLabel } from './shelly-model.js'") && !/^export function shellyModelName/m.test(onboard), 'one model-name rule, in shelly-model.js');
   const rec = onboard.slice(onboard.indexOf('export async function stickerRecord('), onboard.indexOf('async function stickerModel('));
   assert.ok(/device_uid = \? AND is_enabled = TRUE AND returned_to_stock_at IS NULL/.test(rec) && !rec.includes('removed_uid'), 'the sticker names only the row that owns the MAC now — a stock unit never prints its previous customer');
   assert.ok(onboard.includes("STATUS_URL+'&who=1'") && auth.includes("req.query.who || '') === '1') out.device"), 'the record rides the final check only, not the router-check polls');
@@ -344,4 +344,16 @@ test('the customer Wi-Fi card shows the unit hotspot password next to the networ
   assert.ok(user.includes("d.ap_pass = apPasswordFor(d.device_uid)") && user.includes('if (!req.readOnly) {') && user.includes("p.rename_unsupported ? p.was_ssid || null : p.ssid || null"), 'ap_pass on the owner device list — never for a read-only invitee, with the hotspot name the unit actually holds');
   const card = readFileSync(new URL('../src/web/src/user/WifiCard.jsx', import.meta.url), 'utf8');
   assert.ok(card.includes('shelly.some((d) => d.ap_pass)') && card.includes('{d.ap_pass}'), 'the card renders it');
+});
+
+test('the unit sticker names the model by our brand (Zimna 4PM), in the admin page and in the installer file alike', async () => {
+  const { stickerModelLabel } = await import('../src/services/shelly-model.js');
+  assert.equal(stickerModelLabel('Shelly Pro 4PM'), 'Zimna 4PM');
+  assert.equal(stickerModelLabel('Shelly Pro 2'), 'Zimna 2');
+  assert.equal(stickerModelLabel('Shelly Plus 1PM'), 'Zimna Plus 1PM');
+  assert.equal(stickerModelLabel('Shelly'), 'Zimna');
+  assert.equal(stickerModelLabel('__MODEL__'), '__MODEL__', "the installer template's placeholder passes through");
+  const { stickerHtml } = await import('../src/services/shellyOnboard.js');
+  const html = stickerHtml({ mac: 'AABBCCDDEEFF', model: 'Shelly Pro 4PM', date: '1.1.2027', who: '' });
+  assert.ok(html.includes('Zimna 4PM ·') && !html.includes('Shelly Pro 4PM'), 'the printed line says Zimna 4PM');
 });

@@ -11,6 +11,12 @@ export function shellyModelName(code) {
   const family = m[1] === 'P' ? 'Pro' : m[1] === 'N' ? 'Plus' : `Gen${m[1]}`;
   return `Shelly ${family} ${Number(m[2])}${m[3] === 'P' ? 'PM' : ''}${m[4] === '8' ? ' Mini' : ''}`;
 }
+// What the unit STICKER calls the model: our brand, not the maker's (owner's request
+// 2026-12-26) — "Shelly Pro 4PM" → "Zimna 4PM", "Shelly Pro 2" → "Zimna 2"; another
+// family keeps its word ("Zimna Plus 1PM"); the generic word → "Zimna". Sticker only:
+// admin pages and the installer's own texts keep the real model name. The installer
+// page does the same by hand in printSticker() (shellyOnboard.js) — keep in step.
+export const stickerModelLabel = (name) => String(name || '').replace(/^Shelly Pro /, 'Zimna ').replace(/^Shelly/, 'Zimna') || 'Zimna';
 export function shellyModelChannels(code) {
   const m = String(code || '').toUpperCase().match(/^S[NP0-9]SW-\d?(\d\d)[PX]/);
   if (!m) return null;

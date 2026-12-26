@@ -12,7 +12,7 @@ import { env } from '../config/env.js';
 import { errors } from '../config/errors.js';
 import { query } from '../db/pool.js';
 import { mosquittoPasswdHash, writeBrokerPasswdEntry } from './devices.js';
-import { shellyModelName } from './shelly-model.js';
+import { shellyModelName, stickerModelLabel } from './shelly-model.js';
 import { apPasswordFor } from './shellyAp.js';
 import { STICKER_SCRIPT } from './stickerScript.js';
 
@@ -112,6 +112,7 @@ const stickerSizeCss = (W, H, rot) => {
 // auto: print at once with the remembered (or built-in) size and close after —
 // the installer's button; the admin keeps the preview with the size controls.
 export function stickerHtml({ mac, model, date, who, auto = false }) {
+  model = stickerModelLabel(model); // Zimna 4PM, not Shelly Pro 4PM (the installer's placeholder passes through)
   const LOGO_DATA_URI = logoUri();
   const opts = STICKER_SIZES.map((s) => '<option value="' + s[0] + 'x' + s[1] + '">' + s[0] + '×' + s[1] + ' מ"מ</option>').join('');
   return '<!doctype html><html lang="he" dir="rtl"' + (auto ? ' data-auto="1"' : '') + '><head><meta charset="utf-8"><title>מדבקה ' + escHtml(mac) + '</title><style>'
@@ -811,7 +812,7 @@ function offerRouterCheck(){ROUTER_OFFERED=true;actionBtn('בדיקה: האם ה
 function offerSticker(){actionBtn('הדפס מדבקה למכשיר (MAC)',printSticker,true)}
 function printSticker(){
  const mac=parseMac($('mac').value).toUpperCase();
- const model=SERVER_MODEL||MODEL_NAMES[knownModel()]||'Shelly';
+ const model=(SERVER_MODEL||MODEL_NAMES[knownModel()]||'Shelly').split('Shelly Pro ').join('Zimna ').split('Shelly').join('Zimna');
  const date=new Date().toLocaleDateString('he-IL');
  const who=SERVER_DEV?'מזהה '+SERVER_DEV.id+(SERVER_DEV.name?' · '+SERVER_DEV.name:''):'';
  const w=window.open('','_blank','width=560,height=560');
