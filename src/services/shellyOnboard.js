@@ -694,6 +694,34 @@ async function noVerifyAndCheck(){
  if(r2==='ok')verdict('מחובר ✓ — מוצפן, ללא אימות תעודת השרת (הקו חוסם שרתי זמן). דווחו על כך למנהל המערכת.','warn');
  else verdict('אין חיבור גם ללא אימות תעודה. צלמו מסך ודווחו.','bad');
 }
+// Upgrade first (owner's request 2026-12-26): a 1.3.x unit needs ~85 s after EVERY
+// restart before its clock lets it accept our certificate (measured: 82–93 s),
+// and it is updated at the end of the install anyway. So when the unit already
+// has internet (home network, not its hotspot) the update runs BEFORE the first
+// connection: its own restart applies the server config, and the new firmware
+// connects without the clock. false = nothing started, carry on as before;
+// true = back on a new version; 'late' = started but not back yet — the caller
+// must NOT restart the unit (it may be writing the firmware).
+async function upgradeFirst(){
+ if(!IP||isHotspot(IP))return false;
+ const mac=String(parseMac($('mac').value)||'').toLowerCase();
+ const from=String((INFO_BY_MAC[mac]||{}).fw||'');const v=from.split('.');
+ if(!from||Number(v[0])>1||(Number(v[0])===1&&Number(v[1])>=6))return false;
+ log('קושחה ישנה ('+from+') — בודק אם יש עדכון, כדי לדלג על ההמתנה לשעון...');
+ const chk=await wsRpc(IP,'Shelly.CheckForUpdate',20000);
+ const next=chk&&chk.stable&&chk.stable.version;
+ if(!next){log('המכשיר לא מצא עדכון כרגע — ממשיך בהתקנה הרגילה.','warn');return false}
+ try{await rpc(JSON.stringify({id:8101,method:'Shelly.Update',params:{stage:'stable'}}))}
+ catch(e){log('העדכון לא התחיל — ממשיך בהתקנה הרגילה.','warn');return false}
+ log('מעדכן קושחה '+from+' ← '+next+' לפני החיבור לשרת — המכשיר מוריד, מתקין ומאתחל (כ-2 עד 4 דקות). לא לנתק אותו מהחשמל.');
+ const until=Date.now()+300000;await sleep(15000);
+ while(Date.now()<until){
+  const r=await wsRpc(IP,'Shelly.GetDeviceInfo',4000);const now=r&&String(r.ver||'');
+  if(now&&now!==from){INFO_BY_MAC[mac]=Object.assign({},INFO_BY_MAC[mac],{fw:now});log('המכשיר חזר בגרסה '+now+' ✓','ok');return true}
+  await sleep(4000);
+ }
+ log('העדכון עדיין לא הסתיים — ממשיך לבדוק מול השרת בלי לאתחל את המכשיר.','warn');return 'late';
+}
 // Firmware 1.3.x checks the server certificate's dates, so the unit needs the
 // time BEFORE its first secure connection (1.6 does not). Wait for the clock,
 // rotate time servers (each needs its own reboot), and report. true = synced.
@@ -1178,11 +1206,14 @@ async function stageComplete(){
   verdict('המכשיר לא נמצא ברשת הזו. ודאו שהטלפון על אותו Wi-Fi ביתי שאליו חיברתם את המכשיר ולחצו שוב — או הזינו את כתובת ה-IP שלו ('+(STA_IP||'מהנתב')+') בשדה שנפתח למעלה.','warn');
   return}
  log('המכשיר נמצא ('+IP+'). שולח הגדרות שרת...','ok');
+ let up=false;
  try{
   await sendServerConfig();
-  log('מאתחל את המכשיר...');await rpc(B.reboot).catch(()=>{});
+  up=await upgradeFirst();
+  if(up===false){log('מאתחל את המכשיר...');await rpc(B.reboot).catch(()=>{})}
  }catch(e){verdict('שגיאה בשליחת ההגדרות: '+e.message+' — ודאו שנשארתם על אותו Wi-Fi ונסו שוב.','bad');return}
- if(!(await waitBack())){verdict('המכשיר לא חזר אחרי האתחול — המתינו חצי דקה ולחצו "בדוק מול השרת".','warn');actionBtn('בדוק מול השרת',async()=>{await finish()});return}
+ if(up==='late'){await finish();return}
+ if(up===false&&!(await waitBack())){verdict('המכשיר לא חזר אחרי האתחול — המתינו חצי דקה ולחצו "בדוק מול השרת".','warn');actionBtn('בדוק מול השרת',async()=>{await finish()});return}
  log('המכשיר חזר לרשת.','ok');
  if(!(await ensureClock())){
   verdict('המכשיר לא מקבל שעה מאף שרת זמן — קו האינטרנט כאן חוסם NTP (אופייני לקו מסונן). בלי שעה המכשיר דוחה את תעודת השרת ולא יתחבר. אפשרויות: לבקש מספק הסינון לפתוח NTP (UDP 123), או להמשיך בחיבור מוצפן ללא אימות תעודה.','warn');
@@ -1233,14 +1264,16 @@ async function stageInstall(){
  log('המכשיר נמצא ('+IP+'). שולח הגדרות...','ok');
  const typed=$('wifiSsid').value, wifiPass=$('wifiPass').value;
  const ssid=typed.trim()?(isHotspot(IP)?(await resolveSsid(IP,typed)).ssid:typed.trim()):'';
+ let up=false;
  try{
   await sendServerConfig();
   // Wi-Fi last, so the server config already sits on the device even if the
   // network switch cuts this session short.
   if(ssid){log('מגדיר חיבור לרשת '+esc(ssid)+'...');await rpc(JSON.stringify({id:8001,method:'Wifi.SetConfig',params:{config:{sta:{ssid:ssid,pass:wifiPass,enable:true}}}}))}
-  log('מאתחל את המכשיר...');await rpc(B.reboot).catch(()=>{});
+  up=ssid?false:await upgradeFirst();
+  if(up===false){log('מאתחל את המכשיר...');await rpc(B.reboot).catch(()=>{})}
  }catch(e){verdict('שגיאה בשליחת ההגדרות: '+e.message+' — ודאו שנשארתם על אותו Wi-Fi ונסו שוב.','bad');$('go').disabled=false;return}
- if(!(await waitBack())){
+ if(up===false&&!(await waitBack())){
   // With a Wi-Fi change this is expected: the device moved to the home network
   // and the phone may still sit on the (now stale) hotspot connection.
   if(ssid){verdict('המכשיר עבר כנראה לרשת '+esc(ssid)+'. חברו את הטלפון ל-Wi-Fi הביתי ולחצו "בדוק מול השרת".','warn');actionBtn('בדוק מול השרת',async()=>{await finish()});$('go').disabled=false;return}
